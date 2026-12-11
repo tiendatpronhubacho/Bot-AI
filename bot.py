@@ -28,7 +28,6 @@ def run_flask():
     port = int(os.environ.get("PORT", 8080))
     app.run(host="0.0.0.0", port=port, use_reloader=False)
 
-# --- SYSTEM PROMPT ---
 SYSTEM_PROMPT = """You are an expert iOS reverse engineer and developer.
 The user will provide source code. Analyze it and fix the bugs/errors requested.
 You MUST output the ENTIRE modified file, not just the changed parts.
@@ -42,8 +41,7 @@ Only output the modified files using this format. Do not add any conversational 
 async def cmd_start(message: types.Message):
     await message.reply(f"🤖 **TienDat Code Analyzer (God-Tier)**\n\n"
                         f"💰 Điểm: ∞ (Vô hạn)\n"
-                        f"📁 Gửi file .zip kèm caption yêu cầu (VD: 'Fix lỗi sandbox_escape.m').\n"
-                        f"Tôi sẽ trả lại file .zip đã fix và file .diff.")
+                        f"📁 Gửi file .zip kèm caption yêu cầu (VD: 'Fix lỗi sandbox_escape.m').")
 
 @dp.message(F.document)
 async def handle_document(message: types.Message):
@@ -67,10 +65,10 @@ async def handle_document(message: types.Message):
 
     await message.reply("⏳ Đang lọc source code và phân tích, vui lòng đợi...")
 
-    # --- BỘ LỌC THÔNG MINH ---
+    # Lọc file
     EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage'}
     ALLOWED_EXTS = {'.c', '.m', '.swift', '.h', '.cpp', '.hpp', '.plist'}
-    MAX_CHARS = 45000 
+    MAX_CHARS = 40000 # Giới hạn an toàn cho model
     caption_text = message.caption or "Fix bug"
 
     valid_files = []
@@ -103,11 +101,13 @@ async def handle_document(message: types.Message):
             pass
 
     if not code_contents:
-        await message.reply("❌ Không tìm thấy file code (.c, .m, .swift, .h) nào trong file zip.")
+        await message.reply("❌ Không tìm thấy file code trong file zip.")
         return
 
     prompt = f"Yêu cầu: {caption_text}\n\nSource code:\n{code_contents}"
     headers = {"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"}
+    
+    # Đổi sang model khác có context lớn hơn nếu cần
     payload = {
         "model": "qwen/qwen-2.5-coder-32b-instruct",
         "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
@@ -118,11 +118,22 @@ async def handle_document(message: types.Message):
     try:
         res = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=payload, timeout=180)
         data = res.json()
+        
+        # --- BẮT LỖI API CHUẨN XÁC ---
+        if "error" in data:
+            error_msg = data["error"].get("message", str(data["error"]))
+            await message.reply(f"❌ Lỗi API OpenRouter:\n`{error_msg}`")
+            return
+        if "choices" not in data:
+            await message.reply(f"❌ Lỗi không xác định từ OpenRouter:\n`{str(data)[:500]}`")
+            return
+            
         ai_reply = data["choices"][0]["message"]["content"]
     except Exception as e:
-        await message.reply(f"❌ Lỗi API: {str(e)}")
+        await message.reply(f"❌ Lỗi kết nối: {str(e)}")
         return
 
+    # Xử lý file AI trả về
     diff_text = ""
     if "<<<FILE:" in ai_reply:
         parts = ai_reply.split("<<<FILE:")
