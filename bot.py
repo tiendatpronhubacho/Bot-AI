@@ -28,16 +28,6 @@ def run_flask():
     port = int(os.environ.get("PORT", 8080))
     app.run(host="0.0.0.0", port=port, use_reloader=False)
 
-# --- HỆ THỐNG ĐIỂM ---
-DB_FILE = "users_db.json"
-def load_db():
-    if os.path.exists(DB_FILE):
-        with open(DB_FILE, "r") as f: return json.load(f)
-    return {}
-
-def save_db(db):
-    with open(DB_FILE, "w") as f: json.dump(db, f)
-
 # --- SYSTEM PROMPT ---
 SYSTEM_PROMPT = """You are an expert iOS reverse engineer and developer.
 The user will provide source code. Analyze it and fix the bugs/errors requested.
@@ -50,31 +40,19 @@ Only output the modified files using this format. Do not add any conversational 
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    db = load_db()
-    user_id = str(message.from_user.id)
-    if user_id not in db:
-        db[user_id] = {"points": 500}
-        save_db(db)
-    
-    await message.reply(f"🤖 **TienDat Code Analyzer (God-Tier v2)**\n\n"
-                        f"💰 Điểm: {db[user_id]['points']}\n"
-                        f"📁 Gửi file .zip. Tôi sẽ tự động lọc code để phân tích.")
+    await message.reply(f"🤖 **TienDat Code Analyzer (God-Tier)**\n\n"
+                        f"💰 Điểm: ∞ (Vô hạn)\n"
+                        f"📁 Gửi file .zip kèm caption yêu cầu (VD: 'Fix lỗi sandbox_escape.m').\n"
+                        f"Tôi sẽ trả lại file .zip đã fix và file .diff.")
 
 @dp.message(F.document)
 async def handle_document(message: types.Message):
-    db = load_db()
-    user_id = str(message.from_user.id)
-    
-    if db.get(user_id, {}).get("points", 0) < 10:
-        await message.reply("❌ Không đủ điểm (Cần 10 điểm).")
-        return
-
     file_info = await bot.get_file(message.document.file_id)
-    zip_path = f"temp_{user_id}.zip"
+    zip_path = f"temp_{message.from_user.id}.zip"
     await bot.download_file(file_info.file_path, zip_path)
 
-    orig_dir = f"orig_{user_id}"
-    fix_dir = f"fix_{user_id}"
+    orig_dir = f"orig_{message.from_user.id}"
+    fix_dir = f"fix_{message.from_user.id}"
     os.makedirs(orig_dir, exist_ok=True)
     shutil.copytree(orig_dir, fix_dir, dirs_exist_ok=True)
 
@@ -89,25 +67,23 @@ async def handle_document(message: types.Message):
 
     await message.reply("⏳ Đang lọc source code và phân tích, vui lòng đợi...")
 
-    # --- BỘ LỌC THÔNG MINH (SMART FILTER) ---
+    # --- BỘ LỌC THÔNG MINH ---
     EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage'}
     ALLOWED_EXTS = {'.c', '.m', '.swift', '.h', '.cpp', '.hpp', '.plist'}
-    MAX_CHARS = 45000 # Giới hạn ký tự an toàn cho AI
+    MAX_CHARS = 45000 
     caption_text = message.caption or "Fix bug"
 
     valid_files = []
     for root, dirs, files in os.walk(orig_dir):
-        # Bỏ qua các thư mục rác
         dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
         for file in files:
             if file.endswith(tuple(ALLOWED_EXTS)):
                 valid_files.append(os.path.join(root, file))
 
-    # Ưu tiên file nào có tên xuất hiện trong caption
     def sort_priority(filepath):
         filename = os.path.basename(filepath)
         if filename.lower() in caption_text.lower():
-            return 0 # Ưu tiên cao nhất
+            return 0
         return 1
     valid_files.sort(key=sort_priority)
 
@@ -147,7 +123,6 @@ async def handle_document(message: types.Message):
         await message.reply(f"❌ Lỗi API: {str(e)}")
         return
 
-    # Xử lý file AI trả về
     diff_text = ""
     if "<<<FILE:" in ai_reply:
         parts = ai_reply.split("<<<FILE:")
@@ -174,16 +149,13 @@ async def handle_document(message: types.Message):
         await message.reply("⚠️ AI không tìm thấy lỗi hoặc không trả về định dạng hợp lệ.")
         return
 
-    fixed_zip_name = f"TIENDAT-FIXED-{user_id}"
+    fixed_zip_name = f"TIENDAT-FIXED-{message.from_user.id}"
     shutil.make_archive(fixed_zip_name, 'zip', fix_dir)
-    diff_file_name = f"TIENDAT-FIX-{user_id}.diff"
+    diff_file_name = f"TIENDAT-FIX-{message.from_user.id}.diff"
     with open(diff_file_name, 'w') as f:
         f.write(diff_text)
 
-    db[user_id]["points"] -= 10
-    save_db(db)
-
-    await message.reply(f"✅ **Đã vá xong.** Điểm còn lại: {db[user_id]['points']}")
+    await message.reply(f"✅ **Đã vá xong.**")
     await bot.send_document(message.chat.id, FSInputFile(diff_file_name), caption="📝 File thay đổi (.diff)")
     await bot.send_document(message.chat.id, FSInputFile(f"{fixed_zip_name}.zip"), caption="📦 Source code đã fix (.zip)")
 
