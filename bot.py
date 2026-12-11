@@ -17,7 +17,7 @@ OPENROUTER_KEY = os.environ.get("OPENROUTER_KEY")
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
-# --- FLASK SERVER ĐỂ LÁCH LUẬT RENDER FREE ---
+# --- FLASK SERVER ---
 app = Flask(__name__)
 
 @app.route('/')
@@ -56,9 +56,9 @@ async def cmd_start(message: types.Message):
         db[user_id] = {"points": 500}
         save_db(db)
     
-    await message.reply(f"🤖 **TienDat Code Analyzer**\n\n"
+    await message.reply(f"🤖 **TienDat Code Analyzer (God-Tier v2)**\n\n"
                         f"💰 Điểm: {db[user_id]['points']}\n"
-                        f"📁 Gửi file .zip kèm caption yêu cầu.")
+                        f"📁 Gửi file .zip. Tôi sẽ tự động lọc code để phân tích.")
 
 @dp.message(F.document)
 async def handle_document(message: types.Message):
@@ -87,21 +87,50 @@ async def handle_document(message: types.Message):
     
     shutil.copytree(orig_dir, fix_dir, dirs_exist_ok=True)
 
-    await message.reply("⏳ Đang phân tích và vá lỗi...")
+    await message.reply("⏳ Đang lọc source code và phân tích, vui lòng đợi...")
+
+    # --- BỘ LỌC THÔNG MINH (SMART FILTER) ---
+    EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage'}
+    ALLOWED_EXTS = {'.c', '.m', '.swift', '.h', '.cpp', '.hpp', '.plist'}
+    MAX_CHARS = 45000 # Giới hạn ký tự an toàn cho AI
+    caption_text = message.caption or "Fix bug"
+
+    valid_files = []
+    for root, dirs, files in os.walk(orig_dir):
+        # Bỏ qua các thư mục rác
+        dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
+        for file in files:
+            if file.endswith(tuple(ALLOWED_EXTS)):
+                valid_files.append(os.path.join(root, file))
+
+    # Ưu tiên file nào có tên xuất hiện trong caption
+    def sort_priority(filepath):
+        filename = os.path.basename(filepath)
+        if filename.lower() in caption_text.lower():
+            return 0 # Ưu tiên cao nhất
+        return 1
+    valid_files.sort(key=sort_priority)
 
     code_contents = ""
-    for root, _, files in os.walk(orig_dir):
-        for file in files:
-            if file.endswith(('.c', '.m', '.swift', '.h', '.cpp')):
-                rel_path = os.path.relpath(os.path.join(root, file), orig_dir)
-                with open(os.path.join(root, file), 'r', errors='ignore') as f:
-                    code_contents += f"\n--- FILE: {rel_path} ---\n{f.read()}\n"
+    for filepath in valid_files:
+        rel_path = os.path.relpath(filepath, orig_dir)
+        try:
+            with open(filepath, 'r', errors='ignore') as f:
+                content = f.read()
+            
+            if len(code_contents) + len(content) > MAX_CHARS:
+                code_contents += f"\n--- FILE BỊ BỎ QUA (Quá giới hạn ký tự): {rel_path} ---\n"
+                continue
+                
+            code_contents += f"\n--- FILE: {rel_path} ---\n{content}\n"
+        except Exception:
+            pass
 
-    if len(code_contents) > 100000:
-        await message.reply("❌ Source code quá lớn.")
+    if not code_contents:
+        await message.reply("❌ Không tìm thấy file code (.c, .m, .swift, .h) nào trong file zip.")
         return
 
-    prompt = f"Yêu cầu: {message.caption or 'Fix bug'}\n\nSource code:\n{code_contents}"
+    prompt = f"Yêu cầu: {caption_text}\n\nSource code:\n{code_contents}"
     headers = {"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"}
     payload = {
         "model": "qwen/qwen-2.5-coder-32b-instruct",
@@ -118,6 +147,7 @@ async def handle_document(message: types.Message):
         await message.reply(f"❌ Lỗi API: {str(e)}")
         return
 
+    # Xử lý file AI trả về
     diff_text = ""
     if "<<<FILE:" in ai_reply:
         parts = ai_reply.split("<<<FILE:")
@@ -141,7 +171,7 @@ async def handle_document(message: types.Message):
                 print(f"Lỗi parse file: {e}")
 
     if not diff_text:
-        await message.reply("⚠️ AI không tìm thấy lỗi.")
+        await message.reply("⚠️ AI không tìm thấy lỗi hoặc không trả về định dạng hợp lệ.")
         return
 
     fixed_zip_name = f"TIENDAT-FIXED-{user_id}"
@@ -163,7 +193,6 @@ async def handle_document(message: types.Message):
     shutil.rmtree(orig_dir, ignore_errors=True)
     shutil.rmtree(fix_dir, ignore_errors=True)
 
-# --- KHỞI CHẠY CẢ FLASK VÀ BOT ---
 async def main():
     print("Xóa webhook cũ...")
     await bot.delete_webhook(drop_pending_updates=True)
@@ -171,7 +200,5 @@ async def main():
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
-    # Chạy Flask trên một thread riêng để giữ port cho Render
     threading.Thread(target=run_flask, daemon=True).start()
-    # Chạy Bot Telegram
     asyncio.run(main())
