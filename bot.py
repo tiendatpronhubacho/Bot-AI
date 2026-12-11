@@ -12,7 +12,7 @@ from aiogram.types import FSInputFile
 from aiogram.filters import Command
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
-OPENROUTER_KEY = os.environ.get("OPENROUTER_KEY")
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
@@ -39,8 +39,9 @@ Only output the modified files using this format. Do not add any conversational 
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    await message.reply(f"🤖 **TienDat Code Analyzer (God-Tier)**\n\n"
+    await message.reply(f"🤖 **TienDat Code Analyzer (Groq Edition)**\n\n"
                         f"💰 Điểm: ∞ (Vô hạn)\n"
+                        f"⚡ Model: Llama-3.3-70B\n"
                         f"📁 Gửi file .zip kèm caption yêu cầu (VD: 'Fix lỗi sandbox_escape.m').")
 
 @dp.message(F.document)
@@ -68,7 +69,7 @@ async def handle_document(message: types.Message):
     # Lọc file
     EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage'}
     ALLOWED_EXTS = {'.c', '.m', '.swift', '.h', '.cpp', '.hpp', '.plist'}
-    MAX_CHARS = 40000 # Giới hạn an toàn cho model
+    MAX_CHARS = 30000 # Groq Llama 3.3 hỗ trợ 128k token, nhưng để 30k cho an toàn
     caption_text = message.caption or "Fix bug"
 
     valid_files = []
@@ -105,27 +106,29 @@ async def handle_document(message: types.Message):
         return
 
     prompt = f"Yêu cầu: {caption_text}\n\nSource code:\n{code_contents}"
-    headers = {"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"}
+    headers = {
+        "Authorization": f"Bearer {GROQ_API_KEY}", 
+        "Content-Type": "application/json"
+    }
     
-    # Đổi sang model khác có context lớn hơn nếu cần
+    # ĐỔI SANG GROQ API
     payload = {
-        "model": "qwen/qwen-2.5-coder-32b-instruct",
+        "model": "llama-3.3-70b-versatile",
         "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
         "temperature": 0.1,
-        "max_tokens": 8000
+        "max_tokens": 4096
     }
 
     try:
-        res = requests.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=payload, timeout=180)
+        res = requests.post("https://api.groq.com/openai/v1/chat/completions", headers=headers, json=payload, timeout=180)
         data = res.json()
         
-        # --- BẮT LỖI API CHUẨN XÁC ---
         if "error" in data:
             error_msg = data["error"].get("message", str(data["error"]))
-            await message.reply(f"❌ Lỗi API OpenRouter:\n`{error_msg}`")
+            await message.reply(f"❌ Lỗi Groq API:\n`{error_msg}`")
             return
         if "choices" not in data:
-            await message.reply(f"❌ Lỗi không xác định từ OpenRouter:\n`{str(data)[:500]}`")
+            await message.reply(f"❌ Lỗi không xác định:\n`{str(data)[:500]}`")
             return
             
         ai_reply = data["choices"][0]["message"]["content"]
@@ -179,7 +182,7 @@ async def handle_document(message: types.Message):
 async def main():
     print("Xóa webhook cũ...")
     await bot.delete_webhook(drop_pending_updates=True)
-    print("Bot đang chạy...")
+    print("Bot đang chạy với Groq API...")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
