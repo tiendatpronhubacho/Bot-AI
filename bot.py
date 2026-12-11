@@ -119,7 +119,7 @@ async def handle_document(message: types.Message):
     }
     
     # --- CƠ CHẾ FALLBACK: TỰ ĐỘNG THỬ NHIỀU MODEL NẾU LỖI ---
-    models_to_try = ["llama3-70b-8192", "mixtral-8x7b-32768", "gemma2-9b-it"]
+    models_to_try = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "meta-llama/llama-4-scout-17b-16e-instruct"]
     ai_reply = None
     last_error = ""
 
