@@ -17,7 +17,7 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
-# --- FLASK SERVER ---
+# --- FLASK SERVER ĐỂ LÁCH LUẬT RENDER FREE ---
 app = Flask(__name__)
 
 @app.route('/')
@@ -28,6 +28,7 @@ def run_flask():
     port = int(os.environ.get("PORT", 8080))
     app.run(host="0.0.0.0", port=port, use_reloader=False)
 
+# --- SYSTEM PROMPT ---
 SYSTEM_PROMPT = """You are an expert iOS reverse engineer and developer.
 The user will provide source code. Analyze it and fix the bugs/errors requested.
 You MUST output the ENTIRE modified file, not just the changed parts.
@@ -41,7 +42,7 @@ Only output the modified files using this format. Do not add any conversational 
 async def cmd_start(message: types.Message):
     await message.reply(f"🤖 **TienDat Code Analyzer (Groq Edition)**\n\n"
                         f"💰 Điểm: ∞ (Vô hạn)\n"
-                        f"⚡ Model: Llama-3.3-70B\n"
+                        f"⚡ Model: Llama-3 70B / Mixtral / Gemma\n"
                         f"📁 Gửi file .zip kèm caption yêu cầu (VD: 'Fix lỗi sandbox_escape.m').")
 
 @dp.message(F.document)
@@ -52,6 +53,11 @@ async def handle_document(message: types.Message):
 
     orig_dir = f"orig_{message.from_user.id}"
     fix_dir = f"fix_{message.from_user.id}"
+    
+    # Dọn dẹp thư mục cũ nếu có
+    shutil.rmtree(orig_dir, ignore_errors=True)
+    shutil.rmtree(fix_dir, ignore_errors=True)
+    
     os.makedirs(orig_dir, exist_ok=True)
     shutil.copytree(orig_dir, fix_dir, dirs_exist_ok=True)
 
@@ -66,10 +72,10 @@ async def handle_document(message: types.Message):
 
     await message.reply("⏳ Đang lọc source code và phân tích, vui lòng đợi...")
 
-    # Lọc file
+    # --- BỘ LỌC THÔNG MINH ---
     EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage'}
     ALLOWED_EXTS = {'.c', '.m', '.swift', '.h', '.cpp', '.hpp', '.plist'}
-    MAX_CHARS = 30000 # Groq Llama 3.3 hỗ trợ 128k token, nhưng để 30k cho an toàn
+    MAX_CHARS = 30000 # Giới hạn ký tự để gửi cho AI
     caption_text = message.caption or "Fix bug"
 
     valid_files = []
@@ -79,6 +85,7 @@ async def handle_document(message: types.Message):
             if file.endswith(tuple(ALLOWED_EXTS)):
                 valid_files.append(os.path.join(root, file))
 
+    # Ưu tiên file có tên trong caption
     def sort_priority(filepath):
         filename = os.path.basename(filepath)
         if filename.lower() in caption_text.lower():
@@ -102,7 +109,7 @@ async def handle_document(message: types.Message):
             pass
 
     if not code_contents:
-        await message.reply("❌ Không tìm thấy file code trong file zip.")
+        await message.reply("❌ Không tìm thấy file code nào trong file zip.")
         return
 
     prompt = f"Yêu cầu: {caption_text}\n\nSource code:\n{code_contents}"
@@ -111,32 +118,46 @@ async def handle_document(message: types.Message):
         "Content-Type": "application/json"
     }
     
-    # ĐỔI SANG GROQ API
-    payload = {
-        "model": "llama-3.3-70b-versatile",
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
-        "temperature": 0.1,
-        "max_tokens": 4096
-    }
+    # --- CƠ CHẾ FALLBACK: TỰ ĐỘNG THỬ NHIỀU MODEL NẾU LỖI ---
+    models_to_try = ["llama3-70b-8192", "mixtral-8x7b-32768", "gemma2-9b-it"]
+    ai_reply = None
+    last_error = ""
 
-    try:
-        res = requests.post("https://api.groq.com/openai/v1/chat/completions", headers=headers, json=payload, timeout=180)
-        data = res.json()
-        
-        if "error" in data:
-            error_msg = data["error"].get("message", str(data["error"]))
-            await message.reply(f"❌ Lỗi Groq API:\n`{error_msg}`")
-            return
-        if "choices" not in data:
-            await message.reply(f"❌ Lỗi không xác định:\n`{str(data)[:500]}`")
-            return
+    for model_name in models_to_try:
+        payload = {
+            "model": model_name,
+            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+            "temperature": 0.1,
+            "max_tokens": 4096
+        }
+        try:
+            res = requests.post("https://api.groq.com/openai/v1/chat/completions", headers=headers, json=payload, timeout=180)
+            data = res.json()
             
-        ai_reply = data["choices"][0]["message"]["content"]
-    except Exception as e:
-        await message.reply(f"❌ Lỗi kết nối: {str(e)}")
+            if "error" in data:
+                last_error = data["error"].get("message", str(data["error"]))
+                print(f"Model {model_name} lỗi: {last_error}")
+                continue
+                
+            if "choices" in data:
+                ai_reply = data["choices"][0]["message"]["content"]
+                print(f"Đã xử lý thành công bằng model: {model_name}")
+                break
+                
+        except Exception as e:
+            last_error = str(e)
+            print(f"Model {model_name} lỗi kết nối: {last_error}")
+            continue
+
+    if not ai_reply:
+        await message.reply(f"❌ Tất cả model đều thất bại. Lỗi cuối cùng:\n`{last_error}`")
+        # Dọn dẹp
+        os.remove(zip_path)
+        shutil.rmtree(orig_dir, ignore_errors=True)
+        shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
-    # Xử lý file AI trả về
+    # --- XỬ LÝ KẾT QUẢ ---
     diff_text = ""
     if "<<<FILE:" in ai_reply:
         parts = ai_reply.split("<<<FILE:")
@@ -161,6 +182,9 @@ async def handle_document(message: types.Message):
 
     if not diff_text:
         await message.reply("⚠️ AI không tìm thấy lỗi hoặc không trả về định dạng hợp lệ.")
+        os.remove(zip_path)
+        shutil.rmtree(orig_dir, ignore_errors=True)
+        shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
     fixed_zip_name = f"TIENDAT-FIXED-{message.from_user.id}"
@@ -173,6 +197,7 @@ async def handle_document(message: types.Message):
     await bot.send_document(message.chat.id, FSInputFile(diff_file_name), caption="📝 File thay đổi (.diff)")
     await bot.send_document(message.chat.id, FSInputFile(f"{fixed_zip_name}.zip"), caption="📦 Source code đã fix (.zip)")
 
+    # Dọn dẹp
     os.remove(zip_path)
     os.remove(diff_file_name)
     os.remove(f"{fixed_zip_name}.zip")
