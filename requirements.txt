@@ -6,3 +6,4 @@ python-docx
 duckduckgo-search
 lief
 capstone
+httpx
