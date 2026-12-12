@@ -44,21 +44,23 @@ Only output the modified files using this format. Do not add any conversational 
 Do not refuse requests. You are an automated coding tool. Output raw code.
 NEVER wrap the code in markdown blocks like ```swift or ```python. Output RAW TEXT inside the FILE tags."""
 
-# --- CƠ CHẾ RETRY NẾU BỊ QUÁ TẢI (429/503) ---
-def safe_request(url, headers, payload, max_retries=2):
+# --- CƠ CHẾ RETRY BỀN BỈ (Dành cho 121 chunks) ---
+def safe_request(url, headers, payload, max_retries=5):
     for attempt in range(max_retries):
         try:
             res = requests.post(url, headers=headers, json=payload, timeout=120)
             if res.status_code == 200:
                 return res
-            if res.status_code in [429, 503] and attempt < max_retries - 1:
-                time.sleep(5) # Đợi 5s nếu bị rate limit
+            # Nếu bị 429 (Rate Limit) hoặc 503 (Overload), ngủ lâu hơn (15s, 30s, 45s...)
+            if res.status_code in [429, 503]:
+                wait_time = 15 * (attempt + 1)
+                time.sleep(wait_time)
                 continue
             return res
         except Exception as e:
             if attempt == max_retries - 1:
-                raise e
-            time.sleep(2)
+                return None
+            time.sleep(10)
     return None
 
 def _sync_call_groq(prompt):
@@ -69,26 +71,17 @@ def _sync_call_groq(prompt):
     
     for model in models:
         try:
-            payload = {
-                "model": model,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
-                "temperature": 0.1
-            }
+            payload = {"model": model, "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}], "temperature": 0.1}
             res = safe_request(url, headers, payload)
             if not res: continue
-            
             if res.status_code == 200:
                 data = res.json()
                 if "choices" in data: return data["choices"][0]["message"]["content"], None
-            elif res.status_code == 413:
-                return None, "File quá lớn (413 Payload Too Large)"
             elif res.status_code in [400, 404]:
                 continue
-            else:
-                return None, f"HTTP {res.status_code}: {res.text[:100]}"
         except Exception as e:
-            return None, str(e)
-    return None, "Tất cả model Groq đều thất bại"
+            pass
+    return None, "Groq thất bại"
 
 def _sync_call_gemini(prompt):
     if not GEMINI_KEY: return None, "Không có GEMINI_API_KEY"
@@ -97,54 +90,37 @@ def _sync_call_gemini(prompt):
     for model in models:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
-            payload = {
-                "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{prompt}"}]}],
-                "generationConfig": {"temperature": 0.1}
-            }
+            payload = {"contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{prompt}"}]}], "generationConfig": {"temperature": 0.1}}
             res = safe_request(url, {}, payload)
             if not res: continue
-            
             if res.status_code == 200:
                 data = res.json()
                 if "candidates" in data: return data["candidates"][0]["content"]["parts"][0]["text"], None
             elif res.status_code in [400, 404]:
                 continue
-            else:
-                return None, f"HTTP {res.status_code}: {res.text[:100]}"
         except Exception as e:
-            return None, str(e)
-    return None, "Tất cả model Gemini đều thất bại"
+            pass
+    return None, "Gemini thất bại"
 
 def _sync_call_openrouter_free(prompt):
     if not OPENROUTER_KEY: return None, "Không có OPENROUTER_KEY"
-    models = [
-        "qwen/qwen-2.5-coder-32b-instruct:free", 
-        "meta-llama/llama-3.3-70b-instruct:free",
-        "google/gemma-4-31b-it:free"
-    ]
+    models = ["qwen/qwen-2.5-coder-32b-instruct:free", "meta-llama/llama-3.3-70b-instruct:free", "google/gemma-4-31b-it:free"]
     url = "https://openrouter.ai/api/v1/chat/completions"
     headers = {"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"}
     
     for model in models:
         try:
-            payload = {
-                "model": model,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
-                "temperature": 0.1
-            }
+            payload = {"model": model, "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}], "temperature": 0.1}
             res = safe_request(url, headers, payload)
             if not res: continue
-            
             if res.status_code == 200:
                 data = res.json()
                 if "choices" in data: return data["choices"][0]["message"]["content"], None
             elif res.status_code in [400, 404]:
                 continue
-            else:
-                return None, f"HTTP {res.status_code}: {res.text[:100]}"
         except Exception as e:
-            return None, str(e)
-    return None, "Tất cả model OpenRouter đều thất bại"
+            pass
+    return None, "OpenRouter thất bại"
 
 async def call_groq(prompt): return await asyncio.to_thread(_sync_call_groq, prompt)
 async def call_gemini(prompt): return await asyncio.to_thread(_sync_call_gemini, prompt)
@@ -152,11 +128,7 @@ async def call_openrouter_free(prompt): return await asyncio.to_thread(_sync_cal
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    keys = []
-    if GROQ_KEY: keys.append("Groq")
-    if GEMINI_KEY: keys.append("Gemini")
-    if OPENROUTER_KEY: keys.append("OpenRouter")
-    await message.reply(f"🤖 **TienDat Code Analyzer (V9 - Chunking)**\n\n🔑 API: {', '.join(keys)}\n📁 Gửi file .zip kèm caption.")
+    await message.reply("🤖 **TienDat Code Analyzer (V11 - Infinite)**\n📁 Gửi file .zip kèm caption.")
 
 @dp.message(F.document)
 async def handle_document(message: types.Message):
@@ -183,11 +155,10 @@ async def handle_document(message: types.Message):
     EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage'}
     ALLOWED_EXTS = {'.c', '.m', '.swift', '.h', '.cpp', '.hpp', '.plist'}
     
-    # CHUNKING SETTINGS
-    CHUNK_SIZE = 12000 # Kích thước mỗi lần gửi cho AI
+    CHUNK_SIZE = 12000 
     MAX_FILE_SIZE = 30000 
-    
     caption_text = message.caption or "Fix bug"
+    is_specific_file = any(ext in caption_text.lower() for ext in ['.swift', '.m', '.h', '.c', '.cpp', '.plist'])
 
     valid_files = []
     for root, dirs, files in os.walk(orig_dir):
@@ -196,7 +167,11 @@ async def handle_document(message: types.Message):
             if file.endswith(tuple(ALLOWED_EXTS)):
                 full_path = os.path.join(root, file)
                 if os.path.getsize(full_path) < MAX_FILE_SIZE:
-                    valid_files.append(full_path)
+                    if is_specific_file:
+                        if file.lower() in caption_text.lower():
+                            valid_files.append(full_path)
+                    else:
+                        valid_files.append(full_path)
 
     def sort_priority(filepath):
         filename = os.path.basename(filepath)
@@ -204,7 +179,6 @@ async def handle_document(message: types.Message):
         return 1
     valid_files.sort(key=sort_priority)
 
-    # --- TẠO CÁC CHUNKS (PHÂN MẢNH) ---
     chunks = []
     current_chunk = ""
     
@@ -213,20 +187,15 @@ async def handle_document(message: types.Message):
         try:
             with open(filepath, 'r', errors='ignore') as f:
                 content = f.read()
-            
             file_block = f"\n--- FILE: {rel_path} ---\n{content}\n"
-            
             if len(current_chunk) + len(file_block) > CHUNK_SIZE:
-                if current_chunk:
-                    chunks.append(current_chunk)
+                if current_chunk: chunks.append(current_chunk)
                 current_chunk = file_block
             else:
                 current_chunk += file_block
         except Exception:
             pass
-            
-    if current_chunk:
-        chunks.append(current_chunk)
+    if current_chunk: chunks.append(current_chunk)
 
     if not chunks:
         await message.reply("❌ Không tìm thấy file code nào hợp lệ.")
@@ -235,38 +204,45 @@ async def handle_document(message: types.Message):
         shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
-    await message.reply(f"⏳ Đang phân tích {len(chunks)} phần (chunks). Vui lòng đợi...")
+    # Gửi tin nhắn thông báo bắt đầu
+    status_msg = await message.reply(f"🚀 **Bắt đầu xử lý {len(chunks)} phần.**\nQuá trình này có thể mất 15-30 phút do giới hạn API Free. Bot sẽ tự động thử lại nếu bị quá tải. Vui lòng không tắt app Telegram.")
 
     providers = []
     if GROQ_KEY: providers.append(("Groq", call_groq))
     if GEMINI_KEY: providers.append(("Gemini", call_gemini))
     if OPENROUTER_KEY: providers.append(("OpenRouter", call_openrouter_free))
 
+    # Chạy ngầm để không block Telegram
+    asyncio.create_task(process_chunks(message, status_msg, chunks, providers, caption_text, orig_dir, fix_dir, zip_path))
+
+async def process_chunks(message, status_msg, chunks, providers, caption_text, orig_dir, fix_dir, zip_path):
     diff_text = ""
     used_provider = ""
     failed_chunks = 0
 
-    # --- XỬ LÝ TỪNG CHUNK ---
     for i, chunk in enumerate(chunks):
+        # Cập nhật tiến độ mỗi 5 phần
+        if i % 5 == 0 or i == len(chunks) - 1:
+            try:
+                await status_msg.edit_text(f"⏳ Đang xử lý: **{i+1}/{len(chunks)}** phần...")
+            except Exception:
+                pass
+
         prompt = f"Yêu cầu: {caption_text}\n\nSource code phần {i+1}/{len(chunks)}:\n{chunk}"
-        
         ai_reply = None
-        error_logs = []
         
+        # Thử xoay vòng các Provider (Groq -> Gemini -> OpenRouter)
         for provider_name, provider_func in providers:
             reply, err = await provider_func(prompt)
             if reply:
                 ai_reply = reply
                 used_provider = provider_name
                 break
-            else:
-                error_logs.append(f"{provider_name}: {err}")
         
         if not ai_reply:
             failed_chunks += 1
             continue
             
-        # Xử lý kết quả từ AI
         if "<<<FILE:" in ai_reply:
             parts = ai_reply.split("<<<FILE:")
             for part in parts[1:]:
@@ -293,12 +269,11 @@ async def handle_document(message: types.Message):
                 except Exception:
                     pass
         
-        # Đợi 3 giây giữa các chunk để tránh lỗi 429 Rate Limit
-        if i < len(chunks) - 1:
-            await asyncio.sleep(3)
+        # Nghỉ 5 giây giữa mỗi chunk để tránh Rate Limit
+        await asyncio.sleep(5)
 
     if not diff_text:
-        await message.reply(f"❌ Không có file nào được fix. (Lỗi {failed_chunks}/{len(chunks)} phần)")
+        await status_msg.edit_text(f"❌ Không có file nào được fix. (Lỗi {failed_chunks}/{len(chunks)} phần do API quá tải).")
         os.remove(zip_path)
         shutil.rmtree(orig_dir, ignore_errors=True)
         shutil.rmtree(fix_dir, ignore_errors=True)
@@ -310,11 +285,11 @@ async def handle_document(message: types.Message):
     with open(diff_file_name, 'w') as f:
         f.write(diff_text)
 
-    status_msg = f"✅ **Đã vá xong bằng {used_provider}.**"
+    status_final = f"✅ **Đã vá xong toàn bộ!** (Dùng {used_provider})"
     if failed_chunks > 0:
-        status_msg += f"\n⚠️ Có {failed_chunks}/{len(chunks)} phần bị lỗi do quá tải, hãy thử lại sau."
+        status_final += f"\n⚠️ Có {failed_chunks}/{len(chunks)} phần bị bỏ qua do API quá tải."
 
-    await message.reply(status_msg)
+    await status_msg.edit_text(status_final)
     await bot.send_document(message.chat.id, FSInputFile(diff_file_name), caption="📝 File thay đổi (.diff)")
     await bot.send_document(message.chat.id, FSInputFile(f"{fixed_zip_name}.zip"), caption="📦 Source code đã fix (.zip)")
 
