@@ -8,10 +8,18 @@ import asyncio
 import threading
 import time
 import re
+import base64
+import urllib.parse
+import PyPDF2
+import docx
+import io
+import tarfile
+import struct
 from flask import Flask
 from aiogram import Bot, Dispatcher, F, types
-from aiogram.types import FSInputFile
+from aiogram.types import FSInputFile, Message
 from aiogram.filters import Command
+from imageio import get_writer, imread
 
 def clean_key(key):
     return key.strip() if key else None
@@ -34,20 +42,24 @@ def run_flask():
     port = int(os.environ.get("PORT", 8080))
     app.run(host="0.0.0.0", port=port, use_reloader=False)
 
-SYSTEM_PROMPT = """You are an expert iOS reverse engineer and developer.
-The user will provide a bug description and relevant source code. Analyze it and fix the bugs/errors requested.
-You MUST output the ENTIRE modified file, not just the changed parts.
-For EACH modified file, wrap the content in this exact format:
-<<<FILE: relative/path/to/filename.ext>>>
-(full corrected code here)
-<<<END FILE>>>
-Only output the modified files using this format. Do not add any conversational text outside the file blocks.
-Do not refuse requests. You are an automated coding tool. Output raw code."""
+# --- SYSTEM PROMPTS ---
+PROMPT_CHAT = "You are a helpful, smart, and slightly sassy AI assistant. Answer the user's questions directly and concisely."
+PROMPT_CODE = """You are an expert iOS developer and reverse engineer.
+If the user asks for a script, tweak, or config file, generate the RAW text.
+Output files using:
+<<<FILE: filename.ext>>>
+(content)
+<<<END FILE>>>"""
 
-def safe_request(url, headers, payload, max_retries=2):
+# --- HELPER FUNCTIONS ---
+
+def safe_request(url, headers, payload=None, data=None, max_retries=2):
     for attempt in range(max_retries):
         try:
-            res = requests.post(url, headers=headers, json=payload, timeout=120)
+            if payload:
+                res = requests.post(url, headers=headers, json=payload, timeout=120)
+            else:
+                res = requests.post(url, headers=headers, data=data, timeout=120)
             if res.status_code == 200: return res
             if res.status_code in [429, 503]: 
                 time.sleep(5)
@@ -58,252 +70,282 @@ def safe_request(url, headers, payload, max_retries=2):
             time.sleep(2)
     return None
 
-def _sync_call_gemini(prompt):
-    if not GEMINI_KEY: return None, "Không có GEMINI_API_KEY"
-    models = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-1.5-flash"]
-    for model in models:
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
-            payload = {"contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{prompt}"}]}], "generationConfig": {"temperature": 0.1}}
-            res = safe_request(url, {}, payload)
-            if not res: continue
-            if res.status_code == 200:
-                data = res.json()
-                if "candidates" in data: return data["candidates"][0]["content"]["parts"][0]["text"], None
-            elif res.status_code in [400, 404]: continue
-        except Exception: pass
-    return None, "Gemini thất bại"
+# 1. TEXT GENERATION (AI Brain)
+def _sync_chat(prompt, system_prompt=PROMPT_CHAT):
+    if GEMINI_KEY:
+        models = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-1.5-flash"]
+        for model in models:
+            try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+                payload = {"contents": [{"parts": [{"text": f"System: {system_prompt}\n\nUser: {prompt}"}]}]}
+                res = safe_request(url, {}, payload)
+                if res and res.status_code == 200:
+                    data = res.json()
+                    if "candidates" in data: return data["candidates"][0]["content"]["parts"][0]["text"]
+            except: pass
 
-def _sync_call_groq(prompt):
-    if not GROQ_KEY: return None, "Không có GROQ_API_KEY"
-    models = ["llama-3.3-70b-versatile", "qwen/qwen3.8-27b"]
-    url = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"}
-    for model in models:
-        try:
-            payload = {"model": model, "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}], "temperature": 0.1}
-            res = safe_request(url, headers, payload)
-            if not res: continue
-            if res.status_code == 200:
-                data = res.json()
-                if "choices" in data: return data["choices"][0]["message"]["content"], None
-            elif res.status_code in [400, 404]: continue
-        except Exception: pass
-    return None, "Groq thất bại"
+    if GROQ_KEY:
+        models = ["llama-3.3-70b-versatile", "qwen/qwen3.8-27b"]
+        for model in models:
+            try:
+                url = "https://api.groq.com/openai/v1/chat/completions"
+                headers = {"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"}
+                payload = {"model": model, "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}]}
+                res = safe_request(url, headers, payload)
+                if res and res.status_code == 200:
+                    data = res.json()
+                    if "choices" in data: return data["choices"][0]["message"]["content"]
+            except: pass
+    return "⚠️ AI đang quá tải."
 
-async def call_gemini(prompt): return await asyncio.to_thread(_sync_call_gemini, prompt)
-async def call_groq(prompt): return await asyncio.to_thread(_sync_call_groq, prompt)
+# 2. VISION (Phân tích ảnh)
+def _sync_vision(image_bytes, mime_type, prompt):
+    if not GEMINI_KEY: return "Cần GEMINI_API_KEY."
+    b64_img = base64.b64encode(image_bytes).decode('utf-8')
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={GEMINI_KEY}"
+        payload = {"contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": mime_type, "data": b64_img}}]}]}
+        res = safe_request(url, {}, payload)
+        if res and res.status_code == 200: return res.json()["candidates"][0]["content"]["parts"][0]["text"]
+    except: pass
+    return "⚠️ Lỗi phân tích ảnh."
+
+# 3. WHISPER VOICE (Dịch âm thanh)
+def _sync_transcribe(audio_bytes):
+    if not GROQ_KEY: return "Cần GROQ_API_KEY."
+    url = "https://api.groq.com/openai/v1/audio/transcriptions"
+    headers = {"Authorization": f"Bearer {GROQ_KEY}"}
+    files = {'file': ('audio.ogg', audio_bytes)}
+    data = {'model': 'whisper-large-v3'}
+    try:
+        res = requests.post(url, headers=headers, files=files, data=data)
+        if res.status_code == 200: return res.json().get('text', '')
+    except: pass
+    return "⚠️ Lỗi âm thanh."
+
+# 4. IMAGE GENERATION (Pollinations AI)
+def _sync_generate_image(prompt):
+    try:
+        safe_prompt = urllib.parse.quote(prompt)
+        url = f"https://image.pollinations.ai/prompt/{safe_prompt}?width=1024&height=1024&nologo=true"
+        res = requests.get(url, timeout=60)
+        if res.status_code == 200: return res.content
+    except: pass
+    return None
+
+# 5. PACKAGING ENGINE (Tạo file ZIP, IPA, DEB, DYLIB)
+def create_deb(package_name, files_dict, output_path):
+    # Hàm tạo file DEB (Debian package) cơ bản từ đầu bằng Python
+    # Cấu trúc DEB: debian-binary, control.tar.gz, data.tar.gz
+    import tarfile, io, gzip, time
+    
+    # 1. Data.tar.gz
+    data_tar_io = io.BytesIO()
+    with tarfile.open(fileobj=data_tar_io, mode='w:gz') as tar:
+        for path, content in files_dict.items():
+            # Lưu file vào thư mục gốc
+            info = tarfile.TarInfo(name=path)
+            info.size = len(content)
+            info.mtime = int(time.time())
+            tar.addfile(info, io.BytesIO(content.encode('utf-8')))
+    data_tar_bytes = data_tar_io.getvalue()
+    
+    # 2. Control.tar.gz
+    control_content = f"Package: {package_name}\nName: {package_name}\nVersion: 1.0.0\nArchitecture: iphoneos-arm\nDescription: Generated by TienDat AI\nMaintainer: TienDat\nAuthor: TienDat\nSection: Tweaks\nDepends: mobilesubstrate\n"
+    control_tar_io = io.BytesIO()
+    with tarfile.open(fileobj=control_tar_io, mode='w:gz') as tar:
+        info = tarfile.TarInfo(name="./control")
+        info.size = len(control_content)
+        tar.addfile(info, io.BytesIO(control_content.encode('utf-8')))
+    control_tar_bytes = control_tar_io.getvalue()
+    
+    # 3. Debian-binary
+    debian_binary = b"2.0\n"
+    
+    # 4. Đóng gói ar archive (định dạng của DEB)
+    with open(output_path, 'wb') as f:
+        f.write(b"!<arch>\n")
+        
+        # Ghi debian-binary
+        f.write(b"debian-binary   0           0     0     100644  {len(debian_binary):<10}\n")
+        f.write(debian_binary)
+        if len(debian_binary) % 2 != 0: f.write(b"\n")
+        
+        # Ghi control.tar.gz
+        f.write(f"control.tar.gz  0           0     0     100644  {len(control_tar_bytes):<10}\n".encode())
+        f.write(control_tar_bytes)
+        if len(control_tar_bytes) % 2 != 0: f.write(b"\n")
+        
+        # Ghi data.tar.gz
+        f.write(f"data.tar.gz     0           0     0     100644  {len(data_tar_bytes):<10}\n".encode())
+        f.write(data_tar_bytes)
+        if len(data_tar_bytes) % 2 != 0: f.write(b"\n")
+
+
+# --- TELEGRAM HANDLERS ---
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    await message.reply("🤖 **TienDat Code Analyzer (V16 - Agentic Search)**\n\nHãy gửi file `.zip` và mô tả hiện tượng lỗi (Ví dụ: `Lỗi container không tìm thấy app` hoặc `Bật Chams bị văng app`). Bot sẽ tự tìm file để sửa.")
+    welcome_text = (
+        "🤖 **TienDat Omni AI (V20)**\n\n"
+        "Tôi có thể làm mọi thứ:\n"
+        "💬 Chat, hỏi đáp.\n"
+        "🖼 Gửi ảnh (OCR, phân tích).\n"
+        "🎤 Gửi voice (Dịch & trả lời).\n"
+        "🎨 `/imagine` [mô tả] (Vẽ ảnh).\n"
+        "📁 Gửi file (.zip, .ipa, .pdf, .txt) để phân tích/tạo code.\n"
+        "📦 `/pack [ipa|deb|zip] [mô tả]` để AI tạo file cấu trúc."
+    )
+    await message.reply(welcome_text)
 
-@dp.message(F.document)
-async def handle_document(message: types.Message):
-    file_info = await bot.get_file(message.document.file_id)
-    zip_path = f"temp_{message.from_user.id}.zip"
-    await bot.download_file(file_info.file_path, zip_path)
-
-    orig_dir = f"orig_{message.from_user.id}"
-    fix_dir = f"fix_{message.from_user.id}"
-    shutil.rmtree(orig_dir, ignore_errors=True)
-    shutil.rmtree(fix_dir, ignore_errors=True)
-    os.makedirs(orig_dir, exist_ok=True)
-    shutil.copytree(orig_dir, fix_dir, dirs_exist_ok=True)
-
-    if not zipfile.is_zipfile(zip_path):
-        await message.reply("❌ File không phải định dạng .zip.")
-        os.remove(zip_path)
-        return
-
-    with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-        zip_ref.extractall(orig_dir)
-    shutil.copytree(orig_dir, fix_dir, dirs_exist_ok=True)
-
-    EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage', 'Assets.xcassets'}
-    ALLOWED_EXTS = {'.swift', '.m', '.h', '.c', '.cpp', '.mm'}
+@dp.message(Command("imagine"))
+async def cmd_imagine(message: types.Message):
+    prompt = message.text.replace("/imagine", "").strip()
+    if not prompt: return await message.reply("Ví dụ: `/imagine một con mèo bay`")
     
-    caption_text = message.caption or "Fix bug"
+    msg = await message.reply("🎨 Đang vẽ...")
+    img_bytes = await asyncio.to_thread(_sync_generate_image, prompt)
+    if img_bytes:
+        await message.reply_photo(types.BufferedInputFile(img_bytes, filename="image.jpg"), caption=f"🖼 {prompt}")
+        await msg.delete()
+    else:
+        await msg.edit_text("❌ Lỗi tạo ảnh.")
+
+@dp.message(Command("pack"))
+async def cmd_pack(message: types.Message):
+    args = message.text.replace("/pack", "").strip().split(maxsplit=1)
+    if len(args) < 2:
+        return await message.reply("Cú pháp: `/pack [ipa|deb|zip] [mô tả code cần tạo]`\nVí dụ: `/pack deb Tạo tweak chặn quảng cáo`")
     
-    # --- BƯỚC 1: TỪ ĐIỂN DỊCH LỖI SANG THUẬT NGỮ CODE (SYMPTOM MAPPING) ---
-    symptom_map = {
-        "container": ["container", "store", "path", "directory", "appdata"],
-        "bundle": ["bundle", "app", "vnode", "redirect"],
-        "chams": ["chams", "patch", "replacement", "assets"],
-        "văng": ["crash", "error", "exception", "fail", "panic"],
-        "không tìm thấy": ["notfound", "unavailable", "failed", "missing"],
-        "sandbox": ["sandbox", "escape", "grant", "perm"],
-        "kexploit": ["kexploit", "krw", "exploit", "offset"],
-        "thanh toán": ["license", "payment", "key", "auth"]
-    }
+    pack_type = args[0].lower()
+    prompt = args[1]
     
-    raw_words = re.findall(r'[a-zA-Z0-9_]+', caption_text.lower())
-    keywords = set()
+    msg = await message.reply(f"🧠 AI đang viết code cho file {pack_type.upper()}...")
     
-    for w in raw_words:
-        if len(w) > 3:
-            keywords.add(w)
-        if w in symptom_map:
-            keywords.update(symptom_map[w])
-
-    # --- BƯỚC 2: QUÉT VÀ CHẤM ĐIỂM FILE ---
-    all_files = []
-    for root, dirs, files in os.walk(orig_dir):
-        dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
-        for file in files:
-            if file.endswith(tuple(ALLOWED_EXTS)):
-                all_files.append(os.path.join(root, file))
-
-    scored_files = []
-    for filepath in all_files:
-        if os.path.getsize(filepath) > 60000: continue 
-        
-        score = 0
-        filename = os.path.basename(filepath).lower()
-        
-        # Cộng điểm nếu tên file chứa từ khóa
-        for kw in keywords:
-            if kw in filename:
-                score += 50
-                
-        try:
-            with open(filepath, 'r', errors='ignore') as f:
-                content = f.read().lower()
-                for kw in keywords:
-                    count = content.count(kw)
-                    if count > 0:
-                        score += min(count * 5, 30)
-        except Exception: pass
-            
-        if score > 0:
-            scored_files.append((score, filepath))
-
-    scored_files.sort(key=lambda x: x[0], reverse=True)
-
-    target_files = []
-    selected_dirs = set()
+    sys_prompt = PROMPT_CODE
+    ai_reply = await asyncio.to_thread(_sync_chat, prompt, sys_prompt)
     
-    # Lấy top 10 file điểm cao nhất
-    for score, filepath in scored_files[:10]:
-        target_files.append(filepath)
-        selected_dirs.add(os.path.dirname(filepath))
-        
-    # Nếu tìm thấy file ở thư mục nào, tự động lôi thêm 1-2 file cùng thư mục (để có ngữ cảnh)
-    for d in selected_dirs:
-        for filepath in all_files:
-            if os.path.dirname(filepath) == d and filepath not in target_files:
-                if os.path.getsize(filepath) < 40000:
-                    target_files.append(filepath)
-                    if len(target_files) >= 15: break
-        if len(target_files) >= 15: break
-
-    # Nếu không tìm thấy gì, lấy 5 file chứa nhiều code nhất (thường là logic chính)
-    if not target_files:
-        all_files.sort(key=lambda x: os.path.getsize(x), reverse=True)
-        target_files = all_files[:5]
-
-    if not target_files:
-        await message.reply("❌ Không tìm thấy file code nào hợp lệ.")
-        os.remove(zip_path)
-        shutil.rmtree(orig_dir, ignore_errors=True)
-        shutil.rmtree(fix_dir, ignore_errors=True)
-        return
-
-    # --- BƯỚC 3: GOM CODE VÀ GỬI AI ---
-    code_context = ""
-    selected_names = []
-    for filepath in target_files:
-        rel_path = os.path.relpath(filepath, orig_dir)
-        try:
-            with open(filepath, 'r', errors='ignore') as f:
-                content = f.read()
-                code_context += f"\n--- FILE: {rel_path} ---\n{content}\n"
-                selected_names.append(rel_path)
-        except Exception: pass
-
-    # Giới hạn kích thước (tránh quá tải API)
-    if len(code_context) > 80000:
-        code_context = code_context[:80000] + "\n...[TRUNCATED]..."
-
-    status_msg = await message.reply(f"🧠 Đã đọc lỗi: `{caption_text[:30]}...`\n🔍 Bot tự động tìm ra **{len(target_files)} file** có khả năng chứa lỗi.\nĐang gọi AI phân tích...")
-
-    prompt = f"Hiện tượng lỗi người dùng báo: {caption_text}\n\nĐây là các file liên quan được trích xuất tự động:\n{code_context}"
-    
-    ai_reply, err = await call_gemini(prompt)
-    used_provider = "Gemini 3.8 Flash"
-    
-    if not ai_reply:
-        await status_msg.edit_text("⚠️ Gemini quá tải, đang thử Groq...")
-        ai_reply, err = await call_groq(prompt)
-        used_provider = "Groq Llama 3"
-
-    if not ai_reply:
-        await status_msg.edit_text(f"❌ Tất cả AI đều thất bại: {err}")
-        os.remove(zip_path)
-        shutil.rmtree(orig_dir, ignore_errors=True)
-        shutil.rmtree(fix_dir, ignore_errors=True)
-        return
-
-    # --- BƯỚC 4: VÁ FILE VÀ TẠO BÁO CÁO ---
-    diff_text = ""
-    files_changed = 0
-    changed_names = []
-
+    files = {}
     if "<<<FILE:" in ai_reply:
         parts = ai_reply.split("<<<FILE:")
         for part in parts[1:]:
             try:
                 header, content = part.split(">>>", 1)
-                file_path = header.strip()
-                code = content.split("<<<END FILE>>>")[0].strip()
+                fname = header.strip()
+                fcode = content.split("<<<END FILE>>>")[0].strip()
+                if fcode.startswith("```"): fcode = "\n".join(fcode.split("\n")[1:])
+                if fcode.endswith("```"): fcode = "\n".join(fcode.split("\n")[:-1])
+                files[fname] = fcode
+            except: pass
+    
+    if not files:
+        return await msg.edit_text("❌ AI không sinh được code đúng định dạng.")
+        
+    out_file = f"package_{message.from_user.id}"
+    
+    if pack_type == "zip":
+        out_file += ".zip"
+        with zipfile.ZipFile(out_file, 'w') as z:
+            for name, code in files.items(): z.writestr(name, code)
+            
+    elif pack_type == "ipa":
+        out_file += ".ipa"
+        with zipfile.ZipFile(out_file, 'w') as z:
+            for name, code in files.items():
+                z.writestr(f"Payload/App.app/{name}", code)
                 
-                if code.startswith("```"): code = "\n".join(code.split("\n")[1:])
-                if code.endswith("```"): code = "\n".join(code.split("\n")[:-1])
-                
-                target_path = os.path.join(fix_dir, file_path)
-                os.makedirs(os.path.dirname(target_path), exist_ok=True)
-                with open(target_path, 'w') as f: f.write(code + "\n")
+    elif pack_type == "deb":
+        out_file += ".deb"
+        files_to_pack = {f"Library/Application Support/{name}": code for name, code in files.items()}
+        await asyncio.to_thread(create_deb, "com.tiendat.tweak", files_to_pack, out_file)
+        
+    else:
+        return await msg.edit_text("❌ Chỉ hỗ trợ ipa, deb, zip.")
 
-                orig_path = os.path.join(orig_dir, file_path)
-                if os.path.exists(orig_path):
-                    with open(orig_path, 'r') as f1, open(target_path, 'r') as f2:
-                        diff = difflib.unified_diff(f1.readlines(), f2.readlines(), fromfile=f"a/{file_path}", tofile=f"b/{file_path}")
-                        diff_text += "".join(diff) + "\n"
-                        files_changed += 1
-                        changed_names.append(file_path)
-            except Exception: pass
+    await msg.edit_text(f"✅ Đã tạo xong file `{pack_type.upper()}` từ AI.")
+    await bot.send_document(message.chat.id, FSInputFile(out_file), caption=f"📦 File {pack_type.upper()} được tạo bởi AI.")
+    os.remove(out_file)
 
-    if not diff_text:
-        await status_msg.edit_text("⚠️ AI không tìm thấy lỗi nào để sửa trong các file đã quét. Hãy thử mô tả chi tiết hơn.")
-        os.remove(zip_path)
-        shutil.rmtree(orig_dir, ignore_errors=True)
-        shutil.rmtree(fix_dir, ignore_errors=True)
+@dp.message(F.photo)
+async def handle_photo(message: types.Message):
+    msg = await message.reply("👁 Đang phân tích hình ảnh...")
+    photo = message.photo[-1]
+    file_info = await bot.get_file(photo.file_id)
+    file_bytes_io = io.BytesIO()
+    await bot.download_file(file_info.file_path, file_bytes_io)
+    prompt = message.caption or "Mô tả chi tiết bức ảnh và OCR chữ."
+    reply = await asyncio.to_thread(_sync_vision, file_bytes_io.getvalue(), "image/jpeg", prompt)
+    await msg.edit_text(reply)
+
+@dp.message(F.voice)
+async def handle_voice(message: types.Message):
+    msg = await message.reply("🎤 Đang nghe...")
+    file_info = await bot.get_file(message.voice.file_id)
+    file_bytes_io = io.BytesIO()
+    await bot.download_file(file_info.file_path, file_bytes_io)
+    text = await asyncio.to_thread(_sync_transcribe, file_bytes_io.getvalue())
+    if text.startswith("⚠️"): return await msg.edit_text(text)
+    reply = await asyncio.to_thread(_sync_chat, text)
+    await msg.edit_text(f"🗣 **Bạn:** {text}\n\n🤖 **AI:**\n{reply}")
+
+@dp.message(F.document)
+async def handle_document(message: types.Message):
+    doc = message.document
+    ext = os.path.splitext(doc.file_name)[1].lower()
+    
+    if ext not in ['.zip', '.ipa', '.pdf', '.txt', '.docx', '.json', '.py', '.swift', '.m', '.h']:
+        return await message.reply("❌ Định dạng file chưa được hỗ trợ để phân tích sâu (hoặc là file binary).")
+
+    file_path = f"temp_{message.from_user.id}{ext}"
+    await bot.download_file((await bot.get_file(doc.file_id)).file_path, file_path)
+    msg = await message.reply(f"📄 Đang đọc file {doc.file_name}...")
+
+    extracted_text = ""
+
+    # 1. Xử lý file nén ZIP/IPA (Lấy code cấu hình)
+    if ext in ['.zip', '.ipa']:
+        with zipfile.ZipFile(file_path, 'r') as z:
+            for name in z.namelist():
+                if name.endswith(('.swift', '.m', '.h', '.json', '.plist', '.txt')) and os.path.getsize(name) < 30000:
+                    try:
+                        with z.open(name) as f:
+                            extracted_text += f"\n--- FILE: {name} ---\n{f.read().decode('utf-8', errors='ignore')}\n"
+                    except: pass
+
+    # 2. Xử lý PDF
+    elif ext == '.pdf':
+        with open(file_path, 'rb') as f:
+            reader = PyPDF2.PdfReader(f)
+            for page in reader.pages:
+                extracted_text += page.extract_text() + "\n"
+
+    # 3. Xử lý Word (DOCX)
+    elif ext == '.docx':
+        d = docx.Document(file_path)
+        for p in d.paragraphs:
+            extracted_text += p.text + "\n"
+
+    # 4. File Text thông thường
+    else:
+        with open(file_path, 'r', errors='ignore') as f:
+            extracted_text = f.read()
+
+    if not extracted_text.strip():
+        await msg.edit_text("❌ Không trích xuất được chữ/code nào từ file này.")
+        os.remove(file_path)
         return
 
-    added_lines = sum(1 for line in diff_text.splitlines() if line.startswith('+') and not line.startswith('+++'))
-    removed_lines = sum(1 for line in diff_text.splitlines() if line.startswith('-') and not line.startswith('---'))
+    # Cắt bớt nếu quá dài
+    if len(extracted_text) > 60000:
+        extracted_text = extracted_text[:60000] + "\n...[TRUNCATED]..."
 
-    fixed_zip_name = f"TIENDAT-FIXED-{message.from_user.id}"
-    shutil.make_archive(fixed_zip_name, 'zip', fix_dir)
-    diff_file_name = f"TIENDAT-FIX-{message.from_user.id}.diff"
-    with open(diff_file_name, 'w') as f: f.write(diff_text)
+    prompt = message.caption or "Hãy tóm tắt tài liệu này hoặc tìm lỗi trong code."
+    final_prompt = f"Yêu cầu: {prompt}\n\nNội dung file:\n{extracted_text}"
+    
+    ai_reply = await asyncio.to_thread(_sync_chat, final_prompt, PROMPT_CODE)
+    await msg.edit_text(f"📝 **Kết quả phân tích:**\n\n{ai_reply[:4000]}") # Giới hạn tin nhắn Telegram
 
-    # Báo cáo chi tiết
-    report = f"✅ **Phân tích hoàn tất bằng {used_provider}**\n"
-    report += f"📊 **Tổng kết:** Sửa {files_changed} file (+{added_lines} / -{removed_lines} dòng).\n\n"
-    report += f"🛠️ **Các file đã can thiệp:**\n"
-    for name in changed_names:
-        report += f"- `{name}`\n"
-
-    await status_msg.edit_text(report)
-    await bot.send_document(message.chat.id, FSInputFile(diff_file_name), caption="📝 Chi tiết thay đổi (.diff)")
-    await bot.send_document(message.chat.id, FSInputFile(f"{fixed_zip_name}.zip"), caption="📦 Source code đã fix (.zip)")
-
-    os.remove(zip_path)
-    os.remove(diff_file_name)
-    os.remove(f"{fixed_zip_name}.zip")
-    shutil.rmtree(orig_dir, ignore_errors=True)
-    shutil.rmtree(fix_dir, ignore_errors=True)
+    os.remove(file_path)
 
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
