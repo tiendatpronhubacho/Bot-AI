@@ -3,5 +3,4 @@ flask
 requests
 PyPDF2
 python-docx
-imageio[ffmpeg]
-moviepy
+duckduckgo-search
