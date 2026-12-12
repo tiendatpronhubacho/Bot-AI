@@ -1,3 +1,7 @@
 aiogram
-requests
 flask
+requests
+PyPDF2
+python-docx
+imageio[ffmpeg]
+moviepy
