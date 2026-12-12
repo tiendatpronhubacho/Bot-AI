@@ -40,6 +40,11 @@ NVIDIA_KEY     = clean_key(os.environ.get("NVIDIA_KEY") or os.environ.get("NVIDI
 HUGGINGFACE_KEY = clean_key(os.environ.get("HUGGINGFACE_KEY"))
 DEEPSEEK_KEY   = clean_key(os.environ.get("DEEPSEEK_KEY"))
 DEEPINFRA_KEY  = clean_key(os.environ.get("DEEPINFRA_KEY"))
+CLOUDFLARE_ACCOUNT_ID = clean_key(os.environ.get("CF_ACCOUNT_ID"))
+CLOUDFLARE_API_TOKEN  = clean_key(os.environ.get("CF_API_TOKEN"))
+AGNES_KEY      = clean_key(os.environ.get("AGNES_KEY"))
+AGNES_BASE_URL = clean_key(os.environ.get("AGNES_BASE_URL"))
+AGNES_MODEL    = clean_key(os.environ.get("AGNES_MODEL"))
 
 FRIDA_GADGET_URL = "https://github.com/frida/frida/releases/download/16.6.5/frida-gadget-16.6.5-ios-universal.dylib.gz"
 FRIDA_GADGET = "FridaGadget.dylib"
@@ -177,47 +182,21 @@ def pick_sys_prompt(mode):
 def get_providers():
     providers = []
     
-    # 1. DEEPSEEK (Chuyên C/Obj-C)
     if DEEPSEEK_KEY:
-        providers.append({
-            "name": "DeepSeek-Coder", 
-            "url": "https://api.deepseek.com/v1/chat/completions", 
-            "key": DEEPSEEK_KEY, 
-            "model": "deepseek-coder"
-        })
+        providers.append({"name": "DeepSeek-Coder", "url": "https://api.deepseek.com/v1/chat/completions", "key": DEEPSEEK_KEY, "model": "deepseek-coder"})
 
-    # 2. DEEPINFRA (Hermes 3)
     if DEEPINFRA_KEY:
-        providers.append({
-            "name": "DeepInfra-Hermes3", 
-            "url": "https://api.deepinfra.com/v1/openai/chat/completions", 
-            "key": DEEPINFRA_KEY, 
-            "model": "NousResearch/Hermes-3-Llama-3.1-70B"
-        })
+        providers.append({"name": "DeepInfra-Hermes3", "url": "https://api.deepinfra.com/v1/openai/chat/completions", "key": DEEPINFRA_KEY, "model": "NousResearch/Hermes-3-Llama-3.1-70B"})
 
-    # 3. HUGGINGFACE (Dolphin)
     if HUGGINGFACE_KEY:
-        providers.append({
-            "name": "HF-Dolphin", 
-            "url": "https://api-inference.huggingface.co/models/cognitivecomputations/dolphin-2.2.1-mistral-7b/v1/chat/completions", 
-            "key": HUGGINGFACE_KEY, 
-            "model": "cognitivecomputations/dolphin-2.2.1-mistral-7b"
-        })
+        providers.append({"name": "HF-Dolphin", "url": "https://api-inference.huggingface.co/models/cognitivecomputations/dolphin-2.2.1-mistral-7b/v1/chat/completions", "key": HUGGINGFACE_KEY, "model": "cognitivecomputations/dolphin-2.2.1-mistral-7b"})
 
-    # 4. OPENROUTER (Dolphin)
     if OPENROUTER_KEY:
-        providers.append({
-            "name": "OpenRouter-Dolphin", 
-            "url": "https://openrouter.ai/api/v1/chat/completions", 
-            "key": OPENROUTER_KEY, 
-            "model": "cognitivecomputations/dolphin-mixtral-8x7b"
-        })
+        providers.append({"name": "OpenRouter-Dolphin", "url": "https://openrouter.ai/api/v1/chat/completions", "key": OPENROUTER_KEY, "model": "cognitivecomputations/dolphin-mixtral-8x7b"})
 
-    # 5. GROQ
     if GROQ_KEY:
         providers.append({"name": "Groq-GPT", "url": "https://api.groq.com/openai/v1/chat/completions", "key": GROQ_KEY, "model": "openai/gpt-oss-120b"})
         
-    # 6. GEMINI
     if GEMINI_KEY:
         providers.append({"name": "Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "key": GEMINI_KEY, "model": "gemini-3.8-flash"})
 
@@ -234,6 +213,8 @@ def call_ai_sync(prompt, is_god=True, timeout=180):
         except: pass
 
     sys = pick_sys_prompt("god" if is_god else "normal")
+    last_error = "Không có API provider nào khả dụng."
+    
     for p in get_providers():
         try:
             r = requests.post(p["url"],
@@ -248,20 +229,24 @@ def call_ai_sync(prompt, is_god=True, timeout=180):
                 if res and not is_refusal(res):
                     print(f"[SYNC-AI] Served by {p['name']}")
                     return res
+                else:
+                    last_error = f"{p['name']} từ chối trả lời."
+            else:
+                last_error = f"{p['name']} lỗi HTTP {r.status_code}: {r.text[:100]}"
         except Exception as e:
-            print(f"[SYNC-AI] {p['name']} error: {e}")
-    return ""
+            last_error = f"{p['name']} lỗi kết nối: {str(e)[:100]}"
+            
+    return f"ERROR: {last_error}"
 
 async def agentic_chat_stream(message: Message, user_id: int, user_text: str):
     mode = get_mode(user_id)
     sys_prompt = pick_sys_prompt(mode)
-    
     history = get_context(user_id, limit=6)[-3000:]
     bounded_user_text = user_text[:15000]
     
     file_ctx = USER_CONTEXT.get(user_id, "")
     if file_ctx:
-        full_prompt = f"Context from files:\n{file_ctx[:20000]}\n\nHistory:\n{history}\nUser: {bounded_user_text}"
+        full_prompt = f"Context from files:\n{file_ctx[:30000]}\n\nHistory:\n{history}\nUser: {bounded_user_text}"
     else:
         full_prompt = f"History:\n{history}\nUser: {bounded_user_text}"
 
@@ -276,10 +261,7 @@ async def agentic_chat_stream(message: Message, user_id: int, user_text: str):
     async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=20.0)) as client:
         for idx, provider in enumerate(providers):
             headers = {"Authorization": f"Bearer {provider['key']}", "Content-Type": "application/json"}
-            payload = {
-                "model": provider["model"], "messages": payload_messages,
-                "temperature": 0.7 if mode in ["god", "hacker"] else 0.3, "stream": True
-            }
+            payload = {"model": provider["model"], "messages": payload_messages, "temperature": 0.7 if mode in ["god", "hacker"] else 0.3, "stream": True}
             full_text = ""
             
             try:
@@ -660,17 +642,17 @@ if (ObjC.available) {
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     await message.reply(
-        "⚡ **THE ORIGIN V65 - FULL RE AGENT**\n\n"
-        "👉 **Gửi file IPA:** Dùng các lệnh `/get_strings`, `/crack_static`...\n"
-        "👉 **Gửi file Source/Zip:** Dùng lệnh `/pack` để AI sửa code.\n"
+        "⚡ **THE ORIGIN V67 - FULL RE AGENT**\n\n"
+        "👉 Gửi file IPA: `/get_strings`, `/crack_static`, `/inject_frida`.\n"
+        "👉 Gửi file Source/Zip: Chat hoặc `/pack` để AI sửa code.\n"
         "🎭 `/mode god` — Bật chế độ không giới hạn.\n"
-        "🧹 `/clear` — Xóa context và bộ nhớ chat."
+        "🧹 `/clear` — Xóa context."
     )
 
 @dp.message(Command("models"))
 async def cmd_models(message: types.Message):
     await message.reply(
-        "🤖 **DANH SÁCH MODEL HỖ TRỢ**\n\n"
+        "🤖 **DANH SÁCH MODEL HỖ TRỢ (FAILOVER)**\n\n"
         "1. DeepSeek-Coder\n"
         "2. DeepInfra-Hermes3\n"
         "3. HuggingFace-Dolphin\n"
@@ -767,8 +749,8 @@ async def cmd_make_mod(message: types.Message):
     status = await message.reply("🧠 AI is writing Tweak code...")
     prompt = f"Viết code Theos Tweak.xm (Objective-C) để thực hiện yêu cầu sau: {desc}. Chỉ trả về code bên trong file Tweak.xm, không giải thích."
     tweak_code = await asyncio.to_thread(call_ai_sync, prompt, True)
-    if not tweak_code or is_refusal(tweak_code):
-        return await status.edit_text("❌ AI refused hoặc lỗi kết nối.")
+    if not tweak_code or is_refusal(tweak_code) or tweak_code.startswith("ERROR:"):
+        return await status.edit_text(f"❌ AI refused hoặc lỗi: {tweak_code[:200]}")
     if tweak_code.startswith("```"):
         tweak_code = "\n".join(tweak_code.split("\n")[1:-1])
     await build_tweak_online(tweak_code, name, status)
@@ -816,6 +798,9 @@ async def cmd_pack(message: types.Message):
     
     ai = await asyncio.to_thread(call_ai_sync, full, True)
 
+    if ai.startswith("ERROR:"):
+        return await status.edit_text(f"❌ {ai}")
+
     files = {}
     if "<<<FILE:" in ai:
         for part in ai.split("<<<FILE:")[1:]:
@@ -835,8 +820,8 @@ async def cmd_pack(message: types.Message):
             files["main_code.txt"] = "\n\n".join(code_blocks)
         else:
             if is_refusal(ai):
-                return await status.edit_text("❌ AI từ chối. Thử lại hoặc kiểm tra key DeepInfra/HuggingFace.")
-            return await status.edit_text(f"❌ AI sai format.\nPhản hồi: {ai[:500]}")
+                return await status.edit_text(f"❌ AI từ chối. Phản hồi: {ai[:300]}")
+            return await status.edit_text(f"❌ AI sai format. Phản hồi: {ai[:300]}")
 
     await status.edit_text(f"🛠️ [2/3] Đóng gói {ptype.upper()}...")
     out = f"pack_{message.from_user.id}"
@@ -911,25 +896,33 @@ async def handle_document(message: types.Message):
     if ext == ".zip":
         with zipfile.ZipFile(path, "r") as z:
             for n in z.namelist():
-                if n.endswith(('.swift','.m','.mm','.h','.c','.cpp','.py','.sh','.plist','.diff')) and z.getinfo(n).file_size < 50000:
+                if n.endswith(('.swift','.m','.mm','.h','.c','.cpp','.py','.sh','.plist','.diff','.md')) and z.getinfo(n).file_size < 50000:
                     try:
-                        with z.open(n) as f: txt += f"\n--- {n} ---\n{f.read().decode('utf-8',errors='ignore')}\n"
+                        with z.open(n) as f: 
+                            content = f.read().decode('utf-8',errors='ignore')
+                            txt += f"\n=== FILE: {n} ===\n{content[:3000]}\n"
                     except: pass
+                    if len(txt) > 30000: 
+                        txt += "\n...[Cắt bớt do file quá lớn]..."
+                        break
     elif ext == ".pdf":
         with open(path, "rb") as f:
             for p in PyPDF2.PdfReader(f).pages: txt += p.extract_text() + "\n"
     elif ext == ".docx":
         for p in docx.Document(path).paragraphs: txt += p.text + "\n"
     else:
-        with open(path, "r", errors="ignore") as f: txt = f.read()
+        with open(path, "r", errors="ignore") as f: txt = f.read()[:30000]
 
     if not txt.strip():
         os.remove(path)
         return await status.edit_text("❌ Không tìm thấy source code.")
 
-    USER_CONTEXT[message.from_user.id] = txt
+    current_ctx = USER_CONTEXT.get(message.from_user.id, "")
+    new_ctx = current_ctx + f"\n\n=== FILE: {doc.file_name} ===\n{txt}"
+    USER_CONTEXT[message.from_user.id] = new_ctx
+
     os.remove(path)
-    await status.edit_text(f"✅ [2/2] Đã nạp {len(txt)} ký tự vào bộ nhớ. Chat hoặc `/pack` để xử lý.")
+    await status.edit_text(f"✅ [2/2] Đã nạp code. Tổng context: {len(new_ctx)} ký tự. Dùng `/pack` để xử lý.")
 
 @dp.message(F.text.regexp(r"https://github\.com/[\w.-]+/[\w.-]+"))
 async def handle_github(message: types.Message):
@@ -978,7 +971,7 @@ async def handle_text(message: types.Message):
 # [11] BOOT
 # ============================================================
 async def main():
-    print("[+] THE ORIGIN V65 - Booting...")
+    print("[+] THE ORIGIN V67 - Booting...")
     
     commands = [
         BotCommand(command="start", description="🚀 Khởi động bot"),
