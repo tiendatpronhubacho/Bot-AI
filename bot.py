@@ -14,7 +14,7 @@ from aiogram.filters import Command
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
 OPENROUTER_KEY = os.environ.get("OPENROUTER_KEY")
-GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
+GROQ_KEY = os.environ.get("GROQ_API_KEY") # Thay GitHub bằng Groq
 
 if not TELEGRAM_TOKEN:
     raise ValueError("Thiếu TELEGRAM_TOKEN")
@@ -47,8 +47,8 @@ Only output the modified files using this format. Do not add any conversational 
 def call_gemini(prompt):
     if not GEMINI_KEY: return None, "Không có GEMINI_API_KEY"
     try:
-        # Dùng bản 1.5-flash cho ổn định, không sợ bị 404 như 2.0
-        model = "gemini-1.5-flash-latest"
+        # Endpoint chuẩn v1beta, dùng model gemini-1.5-flash (không có -latest)
+        model = "gemini-1.5-flash" 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
         payload = {
             "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{prompt}"}]}],
@@ -63,16 +63,17 @@ def call_gemini(prompt):
     except Exception as e:
         return None, str(e)
 
-def call_openrouter_free(prompt):
-    if not OPENROUTER_KEY: return None, "Không có OPENROUTER_KEY"
+def call_groq(prompt):
+    if not GROQ_KEY: return None, "Không có GROQ_API_KEY"
     try:
-        url = "https://openrouter.ai/api/v1/chat/completions"
+        url = "https://api.groq.com/openai/v1/chat/completions"
         headers = {
-            "Authorization": f"Bearer {OPENROUTER_KEY}", 
+            "Authorization": f"Bearer {GROQ_KEY}", 
             "Content-Type": "application/json"
         }
+        # Model llama-3.1-8b-instant luôn ổn định và free
         payload = {
-            "model": "qwen/qwen-2.5-coder-32b-instruct:free",
+            "model": "llama-3.1-8b-instant",
             "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
             "temperature": 0.1
         }
@@ -85,16 +86,17 @@ def call_openrouter_free(prompt):
     except Exception as e:
         return None, str(e)
 
-def call_github_models(prompt):
-    if not GITHUB_TOKEN: return None, "Không có GITHUB_TOKEN"
+def call_openrouter_free(prompt):
+    if not OPENROUTER_KEY: return None, "Không có OPENROUTER_KEY"
     try:
-        url = "https://models.inference.ai.azure.com/chat/completions"
+        url = "https://openrouter.ai/api/v1/chat/completions"
         headers = {
-            "Authorization": f"Bearer {GITHUB_TOKEN}", 
+            "Authorization": f"Bearer {OPENROUTER_KEY}", 
             "Content-Type": "application/json"
         }
+        # Đổi sang llama-3.3 free cho ổn định
         payload = {
-            "model": "gpt-4o",
+            "model": "meta-llama/llama-3.3-70b-instruct:free",
             "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
             "temperature": 0.1
         }
@@ -111,12 +113,12 @@ def call_github_models(prompt):
 async def cmd_start(message: types.Message):
     keys = []
     if GEMINI_KEY: keys.append("Gemini")
-    if OPENROUTER_KEY: keys.append("Qwen Coder")
-    if GITHUB_TOKEN: keys.append("GPT-4o (GitHub)")
+    if GROQ_KEY: keys.append("Groq")
+    if OPENROUTER_KEY: keys.append("OpenRouter")
     
     keys_str = ", ".join(keys) if keys else "Chưa có Key nào"
     
-    await message.reply(f"🤖 **TienDat Code Analyzer (Multi-Free)**\n\n"
+    await message.reply(f"🤖 **TienDat Code Analyzer (Stable Free)**\n\n"
                         f"💰 Điểm: ∞ (Vô hạn)\n"
                         f"🔑 API Khả dụng: {keys_str}\n"
                         f"📁 Gửi file .zip kèm caption (VD: 'Fix lỗi sandbox_escape.m').")
@@ -187,11 +189,11 @@ async def handle_document(message: types.Message):
 
     prompt = f"Yêu cầu: {caption_text}\n\nSource code:\n{code_contents}"
     
-    # XẾP HẠNG ƯU TIÊN: Gemini -> Qwen -> GPT-4o
+    # Ưu tiên: Groq (siêu nhanh) -> Gemini -> OpenRouter
     providers = []
+    if GROQ_KEY: providers.append(("Groq Llama 3", call_groq))
     if GEMINI_KEY: providers.append(("Gemini Flash", call_gemini))
-    if OPENROUTER_KEY: providers.append(("Qwen Coder 2.5", call_openrouter_free))
-    if GITHUB_TOKEN: providers.append(("GitHub GPT-4o", call_github_models))
+    if OPENROUTER_KEY: providers.append(("OpenRouter Llama 3", call_openrouter_free))
 
     if not providers:
         await message.reply("❌ Không có API Key nào được cấu hình.")
@@ -269,7 +271,7 @@ async def handle_document(message: types.Message):
 
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
-    print("Bot đang chạy với Multi-Free AI...")
+    print("Bot đang chạy với Stable Free APIs...")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
