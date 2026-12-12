@@ -187,12 +187,12 @@ async def agentic_chat_stream(message: Message, user_id: int, user_text: str):
 
                         except: pass
 
-                m = re.search(r"\\[SEARCH:\\s*(.*?)\\]", full_text, re.IGNORECASE)
+                m = re.search(r"\[SEARCH:\s*(.*?)\]", full_text, re.IGNORECASE)
                 if m:
                     q = m.group(1)
                     await msg.edit_text(f"🔍 searching: **{q}**...")
                     results = await asyncio.to_thread(search_web, q)
-                    fp = f"Question: {user_text}\\nSearch:\\n{results}\\n\\nAnswer."
+                    fp = f"Question: {user_text}\nSearch:\n{results}\n\nAnswer."
                     r2 = await client.post(url, headers=headers, json={**payload, "stream": False, "messages":[{"role":"system","content":sys_prompt},{"role":"user","content":fp}]}, timeout=120)
                     if r2.status_code == 200:
                         full_text = r2.json()["choices"][0]["message"]["content"]
