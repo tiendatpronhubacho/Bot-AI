@@ -38,6 +38,12 @@ WORKER_URL     = clean_key(os.environ.get("WORKER_URL"))
 GEMINI_KEY     = clean_key(os.environ.get("GEMINI_API_KEY"))
 GROQ_KEY       = clean_key(os.environ.get("GROQ_API_KEY"))
 OPENROUTER_KEY = clean_key(os.environ.get("OPENROUTER_KEY"))
+NVIDIA_KEY     = clean_key(os.environ.get("NVIDIA_API_KEY") or os.environ.get("NVIDIA_NIM_API_KEY"))
+CLOUDFLARE_ACCOUNT_ID = clean_key(os.environ.get("CLOUDFLARE_ACCOUNT_ID"))
+CLOUDFLARE_API_TOKEN = clean_key(os.environ.get("CLOUDFLARE_API_TOKEN"))
+AGNES_KEY      = clean_key(os.environ.get("AGNES_API_KEY"))
+AGNES_BASE_URL = clean_key(os.environ.get("AGNES_BASE_URL"))
+AGNES_MODEL    = clean_key(os.environ.get("AGNES_MODEL"))
 
 FRIDA_GADGET_URL = "https://github.com/frida/frida/releases/download/16.2.1/frida-gadget-16.2.1-ios-universal.dylib.gz"
 FRIDA_GADGET = "FridaGadget.dylib"
@@ -135,78 +141,169 @@ async def agentic_chat_stream(message: Message, user_id: int, user_text: str):
 
     msg = await message.reply("🧠 processing...")
 
+    # Ưu tiên Worker hiện có; nếu Worker lỗi/không trả lời thì tiếp tục failover API.
     if WORKER_URL:
         try:
-            res = requests.post(WORKER_URL, json={"prompt": full_prompt, "isGodMode": mode in ["god","hacker"]}, timeout=120)
+            res = await asyncio.to_thread(
+                requests.post, WORKER_URL,
+                json={"prompt": full_prompt, "isGodMode": mode in ["god", "hacker"]},
+                timeout=120
+            )
             if res.status_code == 200:
-                reply = res.json().get("result","")
+                reply = res.json().get("result", "")
                 if reply and "I cannot" not in reply:
                     await msg.edit_text(reply)
                     save_chat(user_id, "User", user_text)
                     save_chat(user_id, "AI", reply)
                     return
-        except: pass
+            else:
+                print(f"[AI] Worker HTTP {res.status_code}; trying provider fallback.")
+        except Exception as e:
+            print(f"[AI] Worker unavailable; trying provider fallback: {e}")
 
-    # Ưu tiên Groq khi GROQ_API_KEY có mặt; OpenRouter chỉ là fallback.
+    # Các provider dùng giao thức OpenAI Chat Completions.
+    # Agnes chỉ bật khi cấu hình rõ URL và model, tránh tự đoán endpoint.
+    providers = []
     if GROQ_KEY:
-        provider = "Groq"
-        url = "https://api.groq.com/openai/v1/chat/completions"
-        api_key = GROQ_KEY
-        model = "openai/gpt-oss-120b"
-    elif OPENROUTER_KEY:
-        provider = "OpenRouter"
-        url = "https://openrouter.ai/api/v1/chat/completions"
-        api_key = OPENROUTER_KEY
-        model = "qwen/qwen-2.5-coder-32b-instruct:free"
-    else:
-        return await msg.edit_text("⚠️ Chưa cấu hình GROQ_API_KEY hoặc OPENROUTER_KEY trên Render.")
+        providers.append({
+            "name": "Groq", "url": "https://api.groq.com/openai/v1/chat/completions",
+            "key": GROQ_KEY, "model": os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
+        })
+    if NVIDIA_KEY:
+        providers.append({
+            "name": "NVIDIA NIM", "url": "https://integrate.api.nvidia.com/v1/chat/completions",
+            "key": NVIDIA_KEY, "model": os.environ.get("NVIDIA_MODEL", "meta/llama-3.3-70b-instruct")
+        })
+    if OPENROUTER_KEY:
+        providers.append({
+            "name": "OpenRouter", "url": "https://openrouter.ai/api/v1/chat/completions",
+            "key": OPENROUTER_KEY,
+            "model": os.environ.get("OPENROUTER_MODEL", "qwen/qwen-2.5-coder-32b-instruct:free")
+        })
+    if GEMINI_KEY:
+        providers.append({
+            "name": "Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "key": GEMINI_KEY, "model": os.environ.get("GEMINI_CHAT_MODEL", "gemini-2.5-flash")
+        })
+    if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
+        providers.append({
+            "name": "Cloudflare Workers AI",
+            "url": f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions",
+            "key": CLOUDFLARE_API_TOKEN,
+            "model": os.environ.get("CLOUDFLARE_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+        })
+    if AGNES_KEY and AGNES_BASE_URL and AGNES_MODEL:
+        providers.append({
+            "name": "Agnes", "url": AGNES_BASE_URL.rstrip("/") + "/chat/completions",
+            "key": AGNES_KEY, "model": AGNES_MODEL
+        })
 
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    payload = {
-        "model": model,
-        "messages": [{"role":"system","content":sys_prompt},{"role":"user","content":full_prompt}],
-        "temperature": 0.3, "stream": True
-    }
-    try:
-        async with httpx.AsyncClient(timeout=120) as client:
-            async with client.stream("POST", url, headers=headers, json=payload) as resp:
-                if resp.status_code != 200:
-                    detail = (await resp.aread()).decode("utf-8", errors="replace")
-                    return await msg.edit_text(f"❌ {provider} API error {resp.status_code}: {detail[:900]}")
-                full_text = ""
-                last = time.time()
-                async for line in resp.aiter_lines():
-                    if line.startswith("data: ") and line != "data: [DONE]":
+    if not providers:
+        return await msg.edit_text(
+            "⚠️ Chưa có API chat khả dụng. Hãy kiểm tra GROQ_API_KEY, NVIDIA_API_KEY, "
+            "OPENROUTER_KEY, GEMINI_API_KEY hoặc cấu hình Cloudflare Workers AI."
+        )
+
+    payload_messages = [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user", "content": full_prompt}
+    ]
+    last_error = "No provider returned a response."
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=20.0)) as client:
+        for provider in providers:
+            headers = {
+                "Authorization": f"Bearer {provider['key']}",
+                "Content-Type": "application/json"
+            }
+            payload = {
+                "model": provider["model"], "messages": payload_messages,
+                "temperature": 0.3, "stream": True
+            }
+            full_text = ""
+            try:
+                async with client.stream("POST", provider["url"], headers=headers, json=payload) as resp:
+                    if resp.status_code != 200:
+                        detail = (await resp.aread()).decode("utf-8", errors="replace")
+                        last_error = f"{provider['name']} HTTP {resp.status_code}: {detail[:500]}"
+                        print(f"[AI FAILOVER] {last_error}")
+                        continue
+
+                    last = time.time()
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data:") or line.strip() == "data: [DONE]":
+                            continue
+                        data = line[5:].strip()
+                        if not data:
+                            continue
                         try:
-                            delta = json.loads(line[6:])["choices"][0]["delta"].get("content","")
-                            full_text += delta
-                            if time.time() - last > 1.5:
-                                try: await msg.edit_text(full_text + " ✍️")
-                                except: pass
-                                last = time.time()
+                            chunk = json.loads(data)
+                            choices = chunk.get("choices", [])
+                            if not choices:
+                                continue
+                            delta = choices[0].get("delta", {}).get("content", "")
+                            if isinstance(delta, str) and delta:
+                                full_text += delta
+                                if time.time() - last > 1.5:
+                                    try:
+                                        await msg.edit_text(full_text[-3900:] + " ✍️")
+                                    except Exception:
+                                        pass
+                                    last = time.time()
+                        except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+                            continue
 
-                        except: pass
+                if not full_text.strip():
+                    last_error = f"{provider['name']} returned an empty response."
+                    print(f"[AI FAILOVER] {last_error}")
+                    continue
 
-                m = re.search(r"\[SEARCH:\s*(.*?)\]", full_text, re.IGNORECASE)
-                if m:
-                    q = m.group(1)
-                    await msg.edit_text(f"🔍 searching: **{q}**...")
-                    results = await asyncio.to_thread(search_web, q)
-                    fp = f"Question: {user_text}\nSearch:\n{results}\n\nAnswer."
-                    r2 = await client.post(url, headers=headers, json={**payload, "stream": False, "messages":[{"role":"system","content":sys_prompt},{"role":"user","content":fp}]}, timeout=120)
-                    if r2.status_code == 200:
-                        full_text = r2.json()["choices"][0]["message"]["content"]
-                    else:
-                        return await msg.edit_text(f"❌ {provider} search-answer error {r2.status_code}: {r2.text[:700]}")
+                search_match = re.search(r"\[SEARCH:\s*(.*?)\]", full_text, re.IGNORECASE)
+                if search_match:
+                    query = search_match.group(1)
+                    await msg.edit_text(f"🔍 searching: {query[:200]}...")
+                    results = await asyncio.to_thread(search_web, query)
+                    search_prompt = (
+                        f"Question: {user_text}\nSearch results:\n{results}\n\n"
+                        "Answer the question in Vietnamese using the search results."
+                    )
+                    try:
+                        answer_resp = await client.post(
+                            provider["url"], headers=headers,
+                            json={
+                                "model": provider["model"],
+                                "messages": [
+                                    {"role": "system", "content": sys_prompt},
+                                    {"role": "user", "content": search_prompt}
+                                ],
+                                "temperature": 0.3, "stream": False
+                            }
+                        )
+                        if answer_resp.status_code != 200:
+                            last_error = (
+                                f"{provider['name']} search-answer HTTP "
+                                f"{answer_resp.status_code}: {answer_resp.text[:400]}"
+                            )
+                            print(f"[AI FAILOVER] {last_error}")
+                            continue
+                        full_text = answer_resp.json()["choices"][0]["message"]["content"]
+                    except Exception as e:
+                        last_error = f"{provider['name']} search-answer error: {e}"
+                        print(f"[AI FAILOVER] {last_error}")
+                        continue
 
-                await msg.edit_text(full_text if full_text else "⚠️ empty reply")
+                await msg.edit_text(full_text[:4000] if full_text else "⚠️ empty reply")
                 save_chat(user_id, "User", user_text)
                 save_chat(user_id, "AI", full_text)
+                print(f"[AI] Completed with {provider['name']}.")
                 return
-    except Exception as e:
-        return await msg.edit_text(f"❌ {provider} connection error: {str(e)[:700]}")
 
-# ============================================================
+            except Exception as e:
+                last_error = f"{provider['name']} connection error: {str(e)[:400]}"
+                print(f"[AI FAILOVER] {last_error}")
+                continue
+
+    await msg.edit_text(f"❌ Tất cả AI provider đều thất bại.\nLỗi cuối: {last_error[:700]}")
 # [6] MEDIA PIPELINE
 # ============================================================
 def _vision(image_bytes, mime, prompt):
