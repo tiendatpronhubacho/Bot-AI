@@ -241,9 +241,32 @@ def _gen_image(prompt):
 # ============================================================
 def _clone(repo, target):
     try:
-        subprocess.run(["git","clone","--depth","1",repo,target], check=True, capture_output=True)
+        clone_env = os.environ.copy()
+
+        if GITHUB_TOKEN:
+            import base64
+            auth = base64.b64encode(
+                f"x-access-token:{GITHUB_TOKEN}".encode("utf-8")
+            ).decode("ascii")
+            clone_env["GIT_CONFIG_COUNT"] = "1"
+            clone_env["GIT_CONFIG_KEY_0"] = "http.extraheader"
+            clone_env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {auth}"
+
+        subprocess.run(
+            ["git", "clone", "--depth=1", repo, target],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            env=clone_env
+        )
         return True
-    except: return False
+    except subprocess.CalledProcessError as e:
+        print(f"[CLONE ERROR] {e.stderr}")
+        return False
+    except Exception as e:
+        print(f"[CLONE ERROR] {type(e).__name__}: {e}")
+        return False
 
 def _gist(files, desc):
     if not GITHUB_TOKEN: return None
