@@ -1,0 +1,78 @@
+name: Check OpenRouter API
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check API key and available models
+        env:
+          OPENROUTER_KEY: ${{ secrets.OPENROUTER_KEY }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.request
+          import urllib.error
+
+          key = os.environ.get("OPENROUTER_KEY", "").strip()
+          if not key:
+              print("ERROR: GitHub Secret OPENROUTER_KEY is missing or empty.")
+              sys.exit(1)
+
+          base = "https://openrouter.ai/api/v1"
+          headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+
+          def get_json(path):
+              req = urllib.request.Request(base + path, headers=headers)
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as response:
+                      return response.status, json.loads(response.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  body = exc.read().decode("utf-8", errors="replace")
+                  try:
+                      detail = json.loads(body).get("error", {}).get("message", body)
+                  except Exception:
+                      detail = body
+                  return exc.code, {"error": str(detail)[:500]}
+              except Exception as exc:
+                  return 0, {"error": str(exc)[:500]}
+
+          summary = []
+          status, key_info = get_json("/key")
+          if status == 200:
+              data = key_info.get("data", key_info)
+              summary.append("## API key: VALID")
+              for field in ("label", "limit", "limit_remaining", "usage", "is_free_tier"):
+                  if field in data:
+                      summary.append(f"- {field}: {data[field]}")
+              print("API key authentication: OK")
+          else:
+              print(f"API key check failed (HTTP {status}): {key_info.get('error', 'Unknown error')}")
+              print("The key value is never printed.")
+              sys.exit(1)
+
+          status, model_info = get_json("/models/user")
+          if status == 200:
+              models = model_info.get("data", [])
+              ids = sorted({m.get("id", "") for m in models if m.get("id")})
+              summary.append(f"## Models returned for this account: {len(ids)}")
+              summary.extend(f"- {model_id}" for model_id in ids[:100])
+              if len(ids) > 100:
+                  summary.append(f"- ... and {len(ids) - 100} more")
+              print(f"Account-filtered model catalog: {len(ids)} models")
+              print("Note: catalog visibility does not guarantee free access, available provider capacity, or successful inference.")
+          else:
+              print(f"Could not retrieve account-filtered model list (HTTP {status}): {model_info.get('error', 'Unknown error')}")
+              print("Key authentication succeeded; model-list endpoint may be unavailable for this key.")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "w", encoding="utf-8") as f:
+              f.write("\n".join(summary) + "\n")
+          PY
