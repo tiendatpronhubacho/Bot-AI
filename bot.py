@@ -35,7 +35,7 @@ def run_flask():
     app.run(host="0.0.0.0", port=port, use_reloader=False)
 
 SYSTEM_PROMPT = """You are an expert iOS reverse engineer and developer.
-The user will provide source code. Analyze it and fix the bugs/errors requested.
+The user will provide a bug description and relevant source code. Analyze it and fix the bugs/errors requested.
 You MUST output the ENTIRE modified file, not just the changed parts.
 For EACH modified file, wrap the content in this exact format:
 <<<FILE: relative/path/to/filename.ext>>>
@@ -96,7 +96,7 @@ async def call_groq(prompt): return await asyncio.to_thread(_sync_call_groq, pro
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    await message.reply("🤖 **TienDat Code Analyzer (V15 - Deep Scan)**\n\nHãy gửi file `.zip` và ghi rõ lỗi bạn gặp phải (Ví dụ: `Sửa lỗi bật Chams bị crash do sandbox_escape`).")
+    await message.reply("🤖 **TienDat Code Analyzer (V16 - Agentic Search)**\n\nHãy gửi file `.zip` và mô tả hiện tượng lỗi (Ví dụ: `Lỗi container không tìm thấy app` hoặc `Bật Chams bị văng app`). Bot sẽ tự tìm file để sửa.")
 
 @dp.message(F.document)
 async def handle_document(message: types.Message):
@@ -121,16 +121,32 @@ async def handle_document(message: types.Message):
     shutil.copytree(orig_dir, fix_dir, dirs_exist_ok=True)
 
     EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage', 'Assets.xcassets'}
-    ALLOWED_EXTS = {'.swift', '.m', '.h', '.c', '.cpp', '.mm', '.plist'}
+    ALLOWED_EXTS = {'.swift', '.m', '.h', '.c', '.cpp', '.mm'}
     
     caption_text = message.caption or "Fix bug"
     
-    # --- BƯỚC 1: TRÍCH XUẤT TỪ KHÓA (KEYWORD EXTRACTION) ---
-    # Lấy các từ khóa kỹ thuật (bỏ qua các từ nối vô nghĩa)
-    stop_words = {"fix", "lỗi", "sửa", "trong", "file", "hàm", "bị", "của", "và", "the", "in", "error", "bug", "crash", "update", "code", "source", "tại", "sao", "không", "được", "cho", "tôi", "bạn", "hãy", "tìm", "giúp"}
-    words = re.findall(r'[a-zA-Z0-9_]+', caption_text.lower())
-    keywords = [w for w in words if w not in stop_words and len(w) > 3]
+    # --- BƯỚC 1: TỪ ĐIỂN DỊCH LỖI SANG THUẬT NGỮ CODE (SYMPTOM MAPPING) ---
+    symptom_map = {
+        "container": ["container", "store", "path", "directory", "appdata"],
+        "bundle": ["bundle", "app", "vnode", "redirect"],
+        "chams": ["chams", "patch", "replacement", "assets"],
+        "văng": ["crash", "error", "exception", "fail", "panic"],
+        "không tìm thấy": ["notfound", "unavailable", "failed", "missing"],
+        "sandbox": ["sandbox", "escape", "grant", "perm"],
+        "kexploit": ["kexploit", "krw", "exploit", "offset"],
+        "thanh toán": ["license", "payment", "key", "auth"]
+    }
+    
+    raw_words = re.findall(r'[a-zA-Z0-9_]+', caption_text.lower())
+    keywords = set()
+    
+    for w in raw_words:
+        if len(w) > 3:
+            keywords.add(w)
+        if w in symptom_map:
+            keywords.update(symptom_map[w])
 
+    # --- BƯỚC 2: QUÉT VÀ CHẤM ĐIỂM FILE ---
     all_files = []
     for root, dirs, files in os.walk(orig_dir):
         dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS]
@@ -138,16 +154,14 @@ async def handle_document(message: types.Message):
             if file.endswith(tuple(ALLOWED_EXTS)):
                 all_files.append(os.path.join(root, file))
 
-    # --- BƯỚC 2: CHẤM ĐIỂM VÀ TÌM FILE LIÊN QUAN (DEEP SCAN) ---
     scored_files = []
-    
     for filepath in all_files:
-        if os.path.getsize(filepath) > 60000: continue # Bỏ qua file quá lớn
+        if os.path.getsize(filepath) > 60000: continue 
         
         score = 0
         filename = os.path.basename(filepath).lower()
         
-        # Cộng điểm nếu tên file khớp với từ khóa
+        # Cộng điểm nếu tên file chứa từ khóa
         for kw in keywords:
             if kw in filename:
                 score += 50
@@ -155,28 +169,37 @@ async def handle_document(message: types.Message):
         try:
             with open(filepath, 'r', errors='ignore') as f:
                 content = f.read().lower()
-                # Cộng điểm nếu nội dung file chứa từ khóa (quét sâu)
                 for kw in keywords:
                     count = content.count(kw)
                     if count > 0:
-                        score += min(count * 5, 30) # Tối đa 30 điểm cho mỗi từ khóa
-        except Exception:
-            pass
+                        score += min(count * 5, 30)
+        except Exception: pass
             
         if score > 0:
             scored_files.append((score, filepath))
 
-    # Sắp xếp theo điểm từ cao xuống thấp
     scored_files.sort(key=lambda x: x[0], reverse=True)
 
     target_files = []
+    selected_dirs = set()
     
-    # Nếu tìm thấy file liên quan, lấy top các file điểm cao nhất
-    if scored_files:
-        target_files = [f[1] for f in scored_files[:12]] # Lấy tối đa 12 file liên quan nhất
-    else:
-        # Fallback: Nếu không tìm thấy từ khóa, lấy các file nhỏ nhất (thường chứa logic chính)
-        all_files.sort(key=lambda x: os.path.getsize(x))
+    # Lấy top 10 file điểm cao nhất
+    for score, filepath in scored_files[:10]:
+        target_files.append(filepath)
+        selected_dirs.add(os.path.dirname(filepath))
+        
+    # Nếu tìm thấy file ở thư mục nào, tự động lôi thêm 1-2 file cùng thư mục (để có ngữ cảnh)
+    for d in selected_dirs:
+        for filepath in all_files:
+            if os.path.dirname(filepath) == d and filepath not in target_files:
+                if os.path.getsize(filepath) < 40000:
+                    target_files.append(filepath)
+                    if len(target_files) >= 15: break
+        if len(target_files) >= 15: break
+
+    # Nếu không tìm thấy gì, lấy 5 file chứa nhiều code nhất (thường là logic chính)
+    if not target_files:
+        all_files.sort(key=lambda x: os.path.getsize(x), reverse=True)
         target_files = all_files[:5]
 
     if not target_files:
@@ -186,7 +209,7 @@ async def handle_document(message: types.Message):
         shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
-    # --- BƯỚC 3: GOM CODE ---
+    # --- BƯỚC 3: GOM CODE VÀ GỬI AI ---
     code_context = ""
     selected_names = []
     for filepath in target_files:
@@ -198,15 +221,14 @@ async def handle_document(message: types.Message):
                 selected_names.append(rel_path)
         except Exception: pass
 
-    # Cắt bớt nếu quá dài (Giới hạn 100.000 ký tự ~ 25.000 tokens)
-    if len(code_context) > 100000:
-        code_context = code_context[:100000] + "\n...[TRUNCATED]..."
+    # Giới hạn kích thước (tránh quá tải API)
+    if len(code_context) > 80000:
+        code_context = code_context[:80000] + "\n...[TRUNCATED]..."
 
-    status_msg = await message.reply(f"🔍 Đã quét và chọn ra **{len(target_files)} file** liên quan đến lỗi.\nĐang gọi AI phân tích...")
+    status_msg = await message.reply(f"🧠 Đã đọc lỗi: `{caption_text[:30]}...`\n🔍 Bot tự động tìm ra **{len(target_files)} file** có khả năng chứa lỗi.\nĐang gọi AI phân tích...")
 
-    prompt = f"Yêu cầu: {caption_text}\n\nĐây là các file liên quan đã được trích xuất:\n{code_context}"
+    prompt = f"Hiện tượng lỗi người dùng báo: {caption_text}\n\nĐây là các file liên quan được trích xuất tự động:\n{code_context}"
     
-    # --- BƯỚC 4: GỌI AI ---
     ai_reply, err = await call_gemini(prompt)
     used_provider = "Gemini 3.8 Flash"
     
@@ -222,9 +244,10 @@ async def handle_document(message: types.Message):
         shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
-    # --- BƯỚC 5: VÁ FILE VÀ TẠO DIFF ---
+    # --- BƯỚC 4: VÁ FILE VÀ TẠO BÁO CÁO ---
     diff_text = ""
     files_changed = 0
+    changed_names = []
 
     if "<<<FILE:" in ai_reply:
         parts = ai_reply.split("<<<FILE:")
@@ -247,16 +270,16 @@ async def handle_document(message: types.Message):
                         diff = difflib.unified_diff(f1.readlines(), f2.readlines(), fromfile=f"a/{file_path}", tofile=f"b/{file_path}")
                         diff_text += "".join(diff) + "\n"
                         files_changed += 1
+                        changed_names.append(file_path)
             except Exception: pass
 
     if not diff_text:
-        await status_msg.edit_text("⚠️ AI đã trả lời nhưng không thay đổi file nào.")
+        await status_msg.edit_text("⚠️ AI không tìm thấy lỗi nào để sửa trong các file đã quét. Hãy thử mô tả chi tiết hơn.")
         os.remove(zip_path)
         shutil.rmtree(orig_dir, ignore_errors=True)
         shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
-    # Tính toán số dòng thêm/xóa
     added_lines = sum(1 for line in diff_text.splitlines() if line.startswith('+') and not line.startswith('+++'))
     removed_lines = sum(1 for line in diff_text.splitlines() if line.startswith('-') and not line.startswith('---'))
 
@@ -265,14 +288,12 @@ async def handle_document(message: types.Message):
     diff_file_name = f"TIENDAT-FIX-{message.from_user.id}.diff"
     with open(diff_file_name, 'w') as f: f.write(diff_text)
 
-    # Báo cáo chi tiết y hệt Zaka AI
-    report = f"✅ **Phân tích hoàn tất bằng {used_provider}**\n\n"
-    report += f"📊 **Tổng kết:** {files_changed} file thay đổi, +{added_lines} / -{removed_lines} dòng.\n\n"
-    report += f"📂 **Các file đã quét & can thiệp:**\n"
-    for i, name in enumerate(selected_names[:10], 1):
-        report += f"{i}. `{name}`\n"
-    if len(selected_names) > 10:
-        report += f"... và {len(selected_names) - 10} file khác.\n"
+    # Báo cáo chi tiết
+    report = f"✅ **Phân tích hoàn tất bằng {used_provider}**\n"
+    report += f"📊 **Tổng kết:** Sửa {files_changed} file (+{added_lines} / -{removed_lines} dòng).\n\n"
+    report += f"🛠️ **Các file đã can thiệp:**\n"
+    for name in changed_names:
+        report += f"- `{name}`\n"
 
     await status_msg.edit_text(report)
     await bot.send_document(message.chat.id, FSInputFile(diff_file_name), caption="📝 Chi tiết thay đổi (.diff)")
