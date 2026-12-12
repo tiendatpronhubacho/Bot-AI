@@ -357,13 +357,21 @@ def analyze_and_patch_ipa(ipa_path, user_id):
         bin_name = app_dir.replace(".app","")
         bin_path = os.path.join(app_path, bin_name)
 
-        # Check FairPlay
+        # Check FairPlay & Strip Encryption Flag
         try:
             b = lief.parse(bin_path)
-            if b and b.has_encryption_info:
-                shutil.rmtree(extract, ignore_errors=True)
-                return None, "⚠️ FairPlay Encrypted. Need Decrypted IPA."
-        except: pass
+            if b:
+                if b.has_encryption_info:
+                    log.append("⚠️ Cờ FairPlay Encryption tồn tại. Đang cố gắng xóa cờ (cryptid=0)...")
+                    for cmd in b.commands:
+                        if cmd.command == lief.MachO.LoadCommand.TYPE.ENCRYPTION_INFO_64:
+                            cmd.crypt_id = 0
+                    b.write(bin_path)
+                    log.append("🔸 Đã xóa cờ mã hóa khỏi Header.")
+                else:
+                    log.append("✅ File không bị mã hóa (cryptid=0).")
+        except Exception as e: 
+            log.append(f"⚠️ Lỗi check FairPlay: {e}")
 
         engine = "native"
         unity_dll = os.path.join(app_path, "Data","Managed","Assembly-CSharp.dll")
@@ -382,8 +390,9 @@ def analyze_and_patch_ipa(ipa_path, user_id):
                 if b:
                     b.add_library("@executable_path/Frameworks/FridaGadget.dylib")
                     b.write(bin_path)
-                    log.append("🔸 Injected Frida Gadget.")
-            except: log.append("⚠️ Failed to inject Frida Gadget.")
+                    log.append("🔸 Đã nhúng Frida Gadget.")
+            except Exception as e: 
+                log.append(f"⚠️ Lỗi inject Frida Gadget: {e}")
 
         # Generate hook.js
         frida_code = """
@@ -406,7 +415,7 @@ def analyze_and_patch_ipa(ipa_path, user_id):
         }
         """
         with open(os.path.join(app_path, "hook.js"), "w") as f: f.write(frida_code)
-        log.append("🔸 Generated hook.js.")
+        log.append("🔸 Đã tạo file hook.js.")
 
         # Repack
         out_ipa = f"ModFactory_{user_id}.ipa"
