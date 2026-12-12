@@ -6,6 +6,7 @@ import shutil
 import requests
 import asyncio
 import threading
+import re
 from flask import Flask
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.types import FSInputFile
@@ -43,9 +44,9 @@ Only output the modified files using this format. Do not add any conversational 
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    await message.reply(f"🤖 **TienDat Code Analyzer (Gemini Auto)**\n\n"
+    await message.reply(f"🤖 **TienDat Code Analyzer (Gemini Pro)**\n\n"
                         f"💰 Điểm: ∞ (Vô hạn)\n"
-                        f"⚡ Model: Tự động chọn bản mới nhất.\n"
+                        f"⚡ Model: Tự động ưu tiên bản Pro.\n"
                         f"📁 Gửi file .zip kèm caption (VD: 'Fix lỗi sandbox_escape.m').")
 
 @dp.message(F.document)
@@ -114,21 +115,40 @@ async def handle_document(message: types.Message):
 
     prompt = f"{SYSTEM_PROMPT}\n\nYêu cầu: {caption_text}\n\nSource code:\n{code_contents}"
     
-    # --- TỰ ĐỘNG LẤY MODEL GEMINI ---
-    model_name = "gemini-2.0-flash" # Fallback mặc định
+    # --- TỰ ĐỘNG TÌM MODEL TỐT NHẤT (PRO > FLASH) ---
+    model_name = "gemini-3.8-flash" # Fallback mặc định
     try:
         res_models = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}", timeout=10)
         if res_models.status_code == 200:
             models = res_models.json().get("models", [])
-            # Ưu tiên tìm các model 2.0-flash hoặc 1.5-flash mới nhất
+            available_models = []
             for m in models:
-                m_id = m["name"].split("/")[-1] # Lấy phần sau dấu '/'
-                if "gemini-2.0-flash" in m_id or "gemini-1.5-flash-latest" in m_id:
-                    model_name = m_id
-                    break
-    except Exception:
-        pass
+                m_id = m["name"].split("/")[-1]
+                # Chỉ lấy các model gemini có hỗ trợ generateContent
+                if "gemini" in m_id and "generateContent" in m.get("supportedGenerationMethods", []):
+                    available_models.append(m_id)
+            
+            if available_models:
+                # Hàm rút trích số version để so sánh (vd: gemini-3.8-pro -> 3.8)
+                def get_version(m_id):
+                    match = re.search(r'gemini-(\d+(?:\.\d+)?)', m_id)
+                    return float(match.group(1)) if match else 0.0
+                
+                # Sắp xếp ưu tiên: Pro trước, Flash sau. Cùng loại thì bản mới hơn đứng trước.
+                def sort_models(m_id):
+                    is_pro = "pro" in m_id
+                    is_flash = "flash" in m_id
+                    version = get_version(m_id)
+                    # Trả về tuple: (Ưu tiên 1: Pro, Ưu tiên 2: Version)
+                    return (is_pro, version)
+                
+                available_models.sort(key=sort_models, reverse=True)
+                model_name = available_models[0]
+                print(f"Đã chọn model tự động: {model_name}")
+    except Exception as e:
+        print(f"Lỗi khi tìm model: {e}")
 
+    # Gọi API
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
     payload = {
         "contents": [{
@@ -211,7 +231,7 @@ async def handle_document(message: types.Message):
     with open(diff_file_name, 'w') as f:
         f.write(diff_text)
 
-    await message.reply(f"✅ **Đã vá xong bằng Gemini.**")
+    await message.reply(f"✅ **Đã vá xong bằng {model_name}.**")
     await bot.send_document(message.chat.id, FSInputFile(diff_file_name), caption="📝 File thay đổi (.diff)")
     await bot.send_document(message.chat.id, FSInputFile(f"{fixed_zip_name}.zip"), caption="📦 Source code đã fix (.zip)")
 
@@ -224,7 +244,7 @@ async def handle_document(message: types.Message):
 async def main():
     print("Xóa webhook cũ...")
     await bot.delete_webhook(drop_pending_updates=True)
-    print("Bot đang chạy với Google Gemini Auto...")
+    print("Bot đang chạy với Google Gemini Auto (Pro > Flash)...")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
