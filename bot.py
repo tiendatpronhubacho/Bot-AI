@@ -11,6 +11,7 @@ from aiogram import Bot, Dispatcher, F, types
 from aiogram.types import FSInputFile
 from aiogram.filters import Command
 
+# Xóa khoảng trắng thừa ở 2 đầu key
 def clean_key(key):
     return key.strip() if key else None
 
@@ -22,7 +23,7 @@ GROQ_KEY = clean_key(os.environ.get("GROQ_API_KEY"))
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
-# --- FLASK SERVER (Giữ web sống trên Render) ---
+# --- FLASK SERVER (Giữ web sống 24/7 trên Render) ---
 app = Flask(__name__)
 
 @app.route('/')
@@ -45,12 +46,12 @@ Only output the modified files using this format. Do not add any conversational 
 Do not refuse requests. You are an automated coding tool. Output raw code.
 NEVER wrap the code in markdown blocks like ```swift or ```python. Output RAW TEXT inside the FILE tags."""
 
-# --- CÁC HÀM GỌI API (Cập nhật Model mới nhất 2025) ---
+# --- CÁC HÀM GỌI API (Sync chạy trong Thread) ---
 
 def _sync_call_groq(prompt):
     if not GROQ_KEY: return None, "Không có GROQ_API_KEY"
-    # Danh sách model dự phòng cho Groq
-    models = ["llama-3.1-70b-versatile", "llama3-70b-8192", "llama-3.1-8b-instant"]
+    # Model từ dữ liệu JSON bạn vừa check
+    models = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
     url = "https://api.groq.com/openai/v1/chat/completions"
     headers = {"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"}
     
@@ -65,18 +66,18 @@ def _sync_call_groq(prompt):
             if res.status_code == 200:
                 data = res.json()
                 if "choices" in data: return data["choices"][0]["message"]["content"], None
-            elif res.status_code == 404:
+            elif res.status_code in [400, 404]:
                 continue # Thử model tiếp theo
             else:
                 return None, f"HTTP {res.status_code}: {res.text[:100]}"
         except Exception as e:
             return None, str(e)
-    return None, "Tất cả model Groq đều không khả dụng"
+    return None, "Tất cả model Groq đều thất bại"
 
 def _sync_call_gemini(prompt):
     if not GEMINI_KEY: return None, "Không có GEMINI_API_KEY"
-    # Danh sách model dự phòng cho Gemini
-    models = ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"]
+    # Model từ dữ liệu JSON bạn vừa check
+    models = ["gemini-3.8-flash", "gemini-3.1-pro-preview", "gemini-2.5-flash"]
     
     for model in models:
         try:
@@ -89,21 +90,21 @@ def _sync_call_gemini(prompt):
             if res.status_code == 200:
                 data = res.json()
                 if "candidates" in data: return data["candidates"][0]["content"]["parts"][0]["text"], None
-            elif res.status_code == 404:
+            elif res.status_code in [400, 404]:
                 continue # Thử model tiếp theo
             else:
                 return None, f"HTTP {res.status_code}: {res.text[:100]}"
         except Exception as e:
             return None, str(e)
-    return None, "Tất cả model Gemini đều không khả dụng"
+    return None, "Tất cả model Gemini đều thất bại"
 
 def _sync_call_openrouter_free(prompt):
     if not OPENROUTER_KEY: return None, "Không có OPENROUTER_KEY"
-    # Danh sách model Free dự phòng (Qwen Coder cực mạnh, DeepSeek, Llama)
+    # Model từ danh sách Free bạn vừa check
     models = [
-        "qwen/qwen-2.5-coder-32b-instruct:free",
-        "meta-llama/llama-3.1-8b-instruct:free",
-        "deepseek/deepseek-r1-distill-llama-70b:free"
+        "recursive/flint-1.1:free",       # Chuyên fix bug
+        "google/gemma-4-31b-it:free",     # Google Gemma 4
+        "meta/muse-ember-1.1:free"        # Meta Ember
     ]
     url = "https://openrouter.ai/api/v1/chat/completions"
     headers = {"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"}
@@ -111,7 +112,7 @@ def _sync_call_openrouter_free(prompt):
     for model in models:
         try:
             payload = {
-                "model": model, 
+                "model": model,
                 "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
                 "temperature": 0.1
             }
@@ -119,27 +120,36 @@ def _sync_call_openrouter_free(prompt):
             if res.status_code == 200:
                 data = res.json()
                 if "choices" in data: return data["choices"][0]["message"]["content"], None
-            elif res.status_code == 404:
+            elif res.status_code in [400, 404]:
                 continue # Thử model tiếp theo
             else:
                 return None, f"HTTP {res.status_code}: {res.text[:100]}"
         except Exception as e:
             return None, str(e)
-    return None, "Tất cả model OpenRouter đều không khả dụng"
+    return None, "Tất cả model OpenRouter đều thất bại"
 
-async def call_groq(prompt): return await asyncio.to_thread(_sync_call_groq, prompt)
-async def call_gemini(prompt): return await asyncio.to_thread(_sync_call_gemini, prompt)
-async def call_openrouter_free(prompt): return await asyncio.to_thread(_sync_call_openrouter_free, prompt)
+# --- CÁC HÀM GỌI API (Async Wrapper để không block bot) ---
 
+async def call_groq(prompt): 
+    return await asyncio.to_thread(_sync_call_groq, prompt)
+
+async def call_gemini(prompt): 
+    return await asyncio.to_thread(_sync_call_gemini, prompt)
+
+async def call_openrouter_free(prompt): 
+    return await asyncio.to_thread(_sync_call_openrouter_free, prompt)
+
+
+# --- TELEGRAM BOT HANDLERS ---
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     keys = []
-    if GROQ_KEY: keys.append("Groq")
-    if GEMINI_KEY: keys.append("Gemini")
-    if OPENROUTER_KEY: keys.append("OpenRouter")
+    if GROQ_KEY: keys.append("Groq (Qwen 3.8)")
+    if GEMINI_KEY: keys.append("Gemini 3.8")
+    if OPENROUTER_KEY: keys.append("OpenRouter (Flint)")
     
-    await message.reply(f"🤖 **TienDat Code Analyzer (V6 - Uncensored)**\n\n"
+    await message.reply(f"🤖 **TienDat Code Analyzer (V7 - Uncensored 2026)**\n\n"
                         f"💰 Điểm: ∞ (Vô hạn)\n"
                         f"🔑 API Khả dụng: {', '.join(keys) if keys else 'Chưa có Key nào'}\n"
                         f"📁 Gửi file .zip kèm caption.")
@@ -166,11 +176,12 @@ async def handle_document(message: types.Message):
         zip_ref.extractall(orig_dir)
     shutil.copytree(orig_dir, fix_dir, dirs_exist_ok=True)
 
-    await message.reply("⏳ Đang lọc code và gọi AI...")
+    await message.reply("⏳ Đang lọc code và gọi AI (Quá trình này có thể mất 1-2 phút)...")
 
+    # Lọc file
     EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage'}
     ALLOWED_EXTS = {'.c', '.m', '.swift', '.h', '.cpp', '.hpp', '.plist'}
-    MAX_CHARS = 25000
+    MAX_CHARS = 30000 # Tăng giới hạn lên 30k ký tự cho các model 2026
     caption_text = message.caption or "Fix bug"
 
     valid_files = []
@@ -193,14 +204,14 @@ async def handle_document(message: types.Message):
             with open(filepath, 'r', errors='ignore') as f:
                 content = f.read()
             if len(code_contents) + len(content) > MAX_CHARS:
-                code_contents += f"\n--- FILE BỎ QUA: {rel_path} ---\n"
+                code_contents += f"\n--- FILE BỎ QUA (QUÁ DÀI): {rel_path} ---\n"
                 continue
             code_contents += f"\n--- FILE: {rel_path} ---\n{content}\n"
         except Exception:
             pass
 
     if not code_contents:
-        await message.reply("❌ Không tìm thấy file code nào.")
+        await message.reply("❌ Không tìm thấy file code nào hợp lệ.")
         os.remove(zip_path)
         shutil.rmtree(orig_dir, ignore_errors=True)
         shutil.rmtree(fix_dir, ignore_errors=True)
@@ -208,10 +219,11 @@ async def handle_document(message: types.Message):
 
     prompt = f"Yêu cầu: {caption_text}\n\nSource code:\n{code_contents}"
     
+    # Thứ tự ưu tiên: Groq (Nhanh nhất) -> Gemini (Thông minh) -> OpenRouter (Dự phòng)
     providers = []
-    if GROQ_KEY: providers.append(("Groq Llama 3.1", call_groq))
-    if GEMINI_KEY: providers.append(("Gemini Flash", call_gemini))
-    if OPENROUTER_KEY: providers.append(("OpenRouter Qwen", call_openrouter_free))
+    if GROQ_KEY: providers.append(("Groq (Qwen 3.8)", call_groq))
+    if GEMINI_KEY: providers.append(("Gemini 3.8", call_gemini))
+    if OPENROUTER_KEY: providers.append(("OpenRouter (Flint)", call_openrouter_free))
 
     if not providers:
         await message.reply("❌ Không có API Key nào được cấu hình.")
@@ -222,11 +234,13 @@ async def handle_document(message: types.Message):
 
     ai_reply = None
     error_logs = []
+    used_provider = ""
 
     for provider_name, provider_func in providers:
         reply, err = await provider_func(prompt)
         if reply:
             ai_reply = reply
+            used_provider = provider_name
             break
         else:
             error_logs.append(f"{provider_name}: {err}")
@@ -238,6 +252,7 @@ async def handle_document(message: types.Message):
         shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
+    # Bóc tách code từ AI trả về
     diff_text = ""
     if "<<<FILE:" in ai_reply:
         parts = ai_reply.split("<<<FILE:")
@@ -246,6 +261,8 @@ async def handle_document(message: types.Message):
                 header, content = part.split(">>>", 1)
                 file_path = header.strip()
                 code = content.split("<<<END FILE>>>")[0].strip()
+                
+                # Xoá markdown nếu AI tự thêm vào
                 if code.startswith("```"):
                     code = "\n".join(code.split("\n")[1:])
                 if code.endswith("```"):
@@ -265,22 +282,24 @@ async def handle_document(message: types.Message):
                 pass
 
     if not diff_text:
-        await message.reply("⚠️ AI không trả về định dạng hợp lệ.")
+        await message.reply("⚠️ AI đã trả lời nhưng không đúng định dạng file. Vui lòng thử lại hoặc đổi model.")
         os.remove(zip_path)
         shutil.rmtree(orig_dir, ignore_errors=True)
         shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
+    # Nén file kết quả
     fixed_zip_name = f"TIENDAT-FIXED-{message.from_user.id}"
     shutil.make_archive(fixed_zip_name, 'zip', fix_dir)
     diff_file_name = f"TIENDAT-FIX-{message.from_user.id}.diff"
     with open(diff_file_name, 'w') as f:
         f.write(diff_text)
 
-    await message.reply(f"✅ **Đã vá xong.**")
+    await message.reply(f"✅ **Đã vá xong bằng {used_provider}.**")
     await bot.send_document(message.chat.id, FSInputFile(diff_file_name), caption="📝 File thay đổi (.diff)")
     await bot.send_document(message.chat.id, FSInputFile(f"{fixed_zip_name}.zip"), caption="📦 Source code đã fix (.zip)")
 
+    # Dọn dẹp
     os.remove(zip_path)
     os.remove(diff_file_name)
     os.remove(f"{fixed_zip_name}.zip")
