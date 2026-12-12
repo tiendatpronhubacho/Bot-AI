@@ -11,13 +11,14 @@ from aiogram import Bot, Dispatcher, F, types
 from aiogram.types import FSInputFile
 from aiogram.filters import Command
 
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
-GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
-OPENROUTER_KEY = os.environ.get("OPENROUTER_KEY")
-GROQ_KEY = os.environ.get("GROQ_API_KEY") # Thay GitHub bằng Groq
+# Xóa khoảng trắng thừa ở 2 đầu key (nếu có)
+def clean_key(key):
+    return key.strip() if key else None
 
-if not TELEGRAM_TOKEN:
-    raise ValueError("Thiếu TELEGRAM_TOKEN")
+TELEGRAM_TOKEN = clean_key(os.environ.get("TELEGRAM_TOKEN"))
+GEMINI_KEY = clean_key(os.environ.get("GEMINI_API_KEY"))
+OPENROUTER_KEY = clean_key(os.environ.get("OPENROUTER_KEY"))
+GROQ_KEY = clean_key(os.environ.get("GROQ_API_KEY"))
 
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
@@ -44,44 +45,37 @@ Only output the modified files using this format. Do not add any conversational 
 
 # --- CÁC HÀM GỌI API FREE ---
 
-def call_gemini(prompt):
-    if not GEMINI_KEY: return None, "Không có GEMINI_API_KEY"
-    try:
-        # Endpoint chuẩn v1beta, dùng model gemini-1.5-flash (không có -latest)
-        model = "gemini-1.5-flash" 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
-        payload = {
-            "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{prompt}"}]}],
-            "generationConfig": {"temperature": 0.1}
-        }
-        res = requests.post(url, json=payload, timeout=120)
-        if res.status_code != 200: return None, f"HTTP {res.status_code}"
-        data = res.json()
-        if "candidates" in data:
-            return data["candidates"][0]["content"]["parts"][0]["text"], None
-        return None, str(data)[:100]
-    except Exception as e:
-        return None, str(e)
-
 def call_groq(prompt):
     if not GROQ_KEY: return None, "Không có GROQ_API_KEY"
     try:
         url = "https://api.groq.com/openai/v1/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {GROQ_KEY}", 
-            "Content-Type": "application/json"
-        }
-        # Model llama-3.1-8b-instant luôn ổn định và free
+        headers = {"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"}
         payload = {
             "model": "llama-3.1-8b-instant",
             "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
             "temperature": 0.1
         }
         res = requests.post(url, headers=headers, json=payload, timeout=120)
-        if res.status_code != 200: return None, f"HTTP {res.status_code}"
+        if res.status_code != 200: return None, f"HTTP {res.status_code}: {res.text[:100]}"
         data = res.json()
-        if "choices" in data:
-            return data["choices"][0]["message"]["content"], None
+        if "choices" in data: return data["choices"][0]["message"]["content"], None
+        return None, str(data)[:100]
+    except Exception as e:
+        return None, str(e)
+
+def call_gemini(prompt):
+    if not GEMINI_KEY: return None, "Không có GEMINI_API_KEY"
+    try:
+        model = "gemini-1.5-flash"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+        payload = {
+            "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{prompt}"}]}],
+            "generationConfig": {"temperature": 0.1}
+        }
+        res = requests.post(url, json=payload, timeout=120)
+        if res.status_code != 200: return None, f"HTTP {res.status_code}: {res.text[:100]}"
+        data = res.json()
+        if "candidates" in data: return data["candidates"][0]["content"]["parts"][0]["text"], None
         return None, str(data)[:100]
     except Exception as e:
         return None, str(e)
@@ -90,21 +84,16 @@ def call_openrouter_free(prompt):
     if not OPENROUTER_KEY: return None, "Không có OPENROUTER_KEY"
     try:
         url = "https://openrouter.ai/api/v1/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {OPENROUTER_KEY}", 
-            "Content-Type": "application/json"
-        }
-        # Đổi sang llama-3.3 free cho ổn định
+        headers = {"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"}
         payload = {
             "model": "meta-llama/llama-3.3-70b-instruct:free",
             "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
             "temperature": 0.1
         }
         res = requests.post(url, headers=headers, json=payload, timeout=120)
-        if res.status_code != 200: return None, f"HTTP {res.status_code}"
+        if res.status_code != 200: return None, f"HTTP {res.status_code}: {res.text[:100]}"
         data = res.json()
-        if "choices" in data:
-            return data["choices"][0]["message"]["content"], None
+        if "choices" in data: return data["choices"][0]["message"]["content"], None
         return None, str(data)[:100]
     except Exception as e:
         return None, str(e)
@@ -112,16 +101,14 @@ def call_openrouter_free(prompt):
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     keys = []
-    if GEMINI_KEY: keys.append("Gemini")
     if GROQ_KEY: keys.append("Groq")
+    if GEMINI_KEY: keys.append("Gemini")
     if OPENROUTER_KEY: keys.append("OpenRouter")
     
-    keys_str = ", ".join(keys) if keys else "Chưa có Key nào"
-    
-    await message.reply(f"🤖 **TienDat Code Analyzer (Stable Free)**\n\n"
+    await message.reply(f"🤖 **TienDat Code Analyzer (V4)**\n\n"
                         f"💰 Điểm: ∞ (Vô hạn)\n"
-                        f"🔑 API Khả dụng: {keys_str}\n"
-                        f"📁 Gửi file .zip kèm caption (VD: 'Fix lỗi sandbox_escape.m').")
+                        f"🔑 API Khả dụng: {', '.join(keys) if keys else 'Chưa có Key nào'}\n"
+                        f"📁 Gửi file .zip kèm caption.")
 
 @dp.message(F.document)
 async def handle_document(message: types.Message):
@@ -145,7 +132,7 @@ async def handle_document(message: types.Message):
         zip_ref.extractall(orig_dir)
     shutil.copytree(orig_dir, fix_dir, dirs_exist_ok=True)
 
-    await message.reply("⏳ Đang lọc code và gọi AI (Free Tier)...")
+    await message.reply("⏳ Đang lọc code và gọi AI...")
 
     # Lọc file
     EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage'}
@@ -162,8 +149,7 @@ async def handle_document(message: types.Message):
 
     def sort_priority(filepath):
         filename = os.path.basename(filepath)
-        if filename.lower() in caption_text.lower():
-            return 0
+        if filename.lower() in caption_text.lower(): return 0
         return 1
     valid_files.sort(key=sort_priority)
 
@@ -189,7 +175,7 @@ async def handle_document(message: types.Message):
 
     prompt = f"Yêu cầu: {caption_text}\n\nSource code:\n{code_contents}"
     
-    # Ưu tiên: Groq (siêu nhanh) -> Gemini -> OpenRouter
+    # Gọi lần lượt
     providers = []
     if GROQ_KEY: providers.append(("Groq Llama 3", call_groq))
     if GEMINI_KEY: providers.append(("Gemini Flash", call_gemini))
@@ -206,14 +192,11 @@ async def handle_document(message: types.Message):
     error_logs = []
 
     for provider_name, provider_func in providers:
-        print(f"Đang thử gọi {provider_name}...")
         reply, err = provider_func(prompt)
         if reply:
             ai_reply = reply
-            print(f"-> {provider_name} thành công!")
             break
         else:
-            print(f"-> {provider_name} thất bại: {err}")
             error_logs.append(f"{provider_name}: {err}")
 
     if not ai_reply:
@@ -223,7 +206,6 @@ async def handle_document(message: types.Message):
         shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
-    # Xử lý kết quả
     diff_text = ""
     if "<<<FILE:" in ai_reply:
         parts = ai_reply.split("<<<FILE:")
@@ -244,7 +226,7 @@ async def handle_document(message: types.Message):
                         diff = difflib.unified_diff(f1.readlines(), f2.readlines(), fromfile=f"a/{file_path}", tofile=f"b/{file_path}")
                         diff_text += "".join(diff) + "\n"
             except Exception as e:
-                print(f"Lỗi parse file: {e}")
+                pass
 
     if not diff_text:
         await message.reply("⚠️ AI không trả về định dạng hợp lệ.")
@@ -271,7 +253,6 @@ async def handle_document(message: types.Message):
 
 async def main():
     await bot.delete_webhook(drop_pending_updates=True)
-    print("Bot đang chạy với Stable Free APIs...")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
