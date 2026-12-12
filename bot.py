@@ -6,18 +6,18 @@ import shutil
 import requests
 import asyncio
 import threading
-import re
 from flask import Flask
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.types import FSInputFile
 from aiogram.filters import Command
 
-# --- CẤU HÌNH ---
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
+OPENROUTER_KEY = os.environ.get("OPENROUTER_KEY")
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
 
-if not TELEGRAM_TOKEN or not GEMINI_API_KEY:
-    raise ValueError("Thiếu biến môi trường TELEGRAM_TOKEN hoặc GEMINI_API_KEY")
+if not TELEGRAM_TOKEN:
+    raise ValueError("Thiếu TELEGRAM_TOKEN")
 
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
@@ -42,11 +42,83 @@ For EACH modified file, wrap the content in this exact format:
 <<<END FILE>>>
 Only output the modified files using this format. Do not add any conversational text outside the file blocks."""
 
+# --- CÁC HÀM GỌI API FREE ---
+
+def call_gemini(prompt):
+    if not GEMINI_KEY: return None, "Không có GEMINI_API_KEY"
+    try:
+        # Dùng bản 1.5-flash cho ổn định, không sợ bị 404 như 2.0
+        model = "gemini-1.5-flash-latest"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+        payload = {
+            "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{prompt}"}]}],
+            "generationConfig": {"temperature": 0.1}
+        }
+        res = requests.post(url, json=payload, timeout=120)
+        if res.status_code != 200: return None, f"HTTP {res.status_code}"
+        data = res.json()
+        if "candidates" in data:
+            return data["candidates"][0]["content"]["parts"][0]["text"], None
+        return None, str(data)[:100]
+    except Exception as e:
+        return None, str(e)
+
+def call_openrouter_free(prompt):
+    if not OPENROUTER_KEY: return None, "Không có OPENROUTER_KEY"
+    try:
+        url = "https://openrouter.ai/api/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {OPENROUTER_KEY}", 
+            "Content-Type": "application/json"
+        }
+        payload = {
+            "model": "qwen/qwen-2.5-coder-32b-instruct:free",
+            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+            "temperature": 0.1
+        }
+        res = requests.post(url, headers=headers, json=payload, timeout=120)
+        if res.status_code != 200: return None, f"HTTP {res.status_code}"
+        data = res.json()
+        if "choices" in data:
+            return data["choices"][0]["message"]["content"], None
+        return None, str(data)[:100]
+    except Exception as e:
+        return None, str(e)
+
+def call_github_models(prompt):
+    if not GITHUB_TOKEN: return None, "Không có GITHUB_TOKEN"
+    try:
+        url = "https://models.inference.ai.azure.com/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {GITHUB_TOKEN}", 
+            "Content-Type": "application/json"
+        }
+        payload = {
+            "model": "gpt-4o",
+            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+            "temperature": 0.1
+        }
+        res = requests.post(url, headers=headers, json=payload, timeout=120)
+        if res.status_code != 200: return None, f"HTTP {res.status_code}"
+        data = res.json()
+        if "choices" in data:
+            return data["choices"][0]["message"]["content"], None
+        return None, str(data)[:100]
+    except Exception as e:
+        return None, str(e)
+
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    await message.reply(f"🤖 **TienDat Code Analyzer (Gemini Pro)**\n\n"
+    keys = []
+    if GEMINI_KEY: keys.append("Gemini")
+    if OPENROUTER_KEY: keys.append("Qwen Coder")
+    if GITHUB_TOKEN: keys.append("GPT-4o (GitHub)")
+    
+    keys_str = ", ".join(keys) if keys else "Chưa có Key nào"
+    
+    await message.reply(f"🤖 **TienDat Code Analyzer (Multi-Free)**\n\n"
                         f"💰 Điểm: ∞ (Vô hạn)\n"
-                        f"⚡ Model: Tự động ưu tiên bản Pro.\n"
+                        f"🔑 API Khả dụng: {keys_str}\n"
                         f"📁 Gửi file .zip kèm caption (VD: 'Fix lỗi sandbox_escape.m').")
 
 @dp.message(F.document)
@@ -71,12 +143,12 @@ async def handle_document(message: types.Message):
         zip_ref.extractall(orig_dir)
     shutil.copytree(orig_dir, fix_dir, dirs_exist_ok=True)
 
-    await message.reply("⏳ Đang lọc source code và gửi cho Gemini phân tích...")
+    await message.reply("⏳ Đang lọc code và gọi AI (Free Tier)...")
 
     # Lọc file
     EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage'}
     ALLOWED_EXTS = {'.c', '.m', '.swift', '.h', '.cpp', '.hpp', '.plist'}
-    MAX_CHARS = 200000 
+    MAX_CHARS = 25000
     caption_text = message.caption or "Fix bug"
 
     valid_files = []
@@ -100,7 +172,7 @@ async def handle_document(message: types.Message):
             with open(filepath, 'r', errors='ignore') as f:
                 content = f.read()
             if len(code_contents) + len(content) > MAX_CHARS:
-                code_contents += f"\n--- FILE BỊ BỎ QUA: {rel_path} ---\n"
+                code_contents += f"\n--- FILE BỎ QUA: {rel_path} ---\n"
                 continue
             code_contents += f"\n--- FILE: {rel_path} ---\n{content}\n"
         except Exception:
@@ -113,89 +185,43 @@ async def handle_document(message: types.Message):
         shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
-    prompt = f"{SYSTEM_PROMPT}\n\nYêu cầu: {caption_text}\n\nSource code:\n{code_contents}"
+    prompt = f"Yêu cầu: {caption_text}\n\nSource code:\n{code_contents}"
     
-    # --- TỰ ĐỘNG TÌM MODEL TỐT NHẤT (PRO > FLASH) ---
-    model_name = "gemini-3.8-flash" # Fallback mặc định
-    try:
-        res_models = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}", timeout=10)
-        if res_models.status_code == 200:
-            models = res_models.json().get("models", [])
-            available_models = []
-            for m in models:
-                m_id = m["name"].split("/")[-1]
-                # Chỉ lấy các model gemini có hỗ trợ generateContent
-                if "gemini" in m_id and "generateContent" in m.get("supportedGenerationMethods", []):
-                    available_models.append(m_id)
-            
-            if available_models:
-                # Hàm rút trích số version để so sánh (vd: gemini-3.8-pro -> 3.8)
-                def get_version(m_id):
-                    match = re.search(r'gemini-(\d+(?:\.\d+)?)', m_id)
-                    return float(match.group(1)) if match else 0.0
-                
-                # Sắp xếp ưu tiên: Pro trước, Flash sau. Cùng loại thì bản mới hơn đứng trước.
-                def sort_models(m_id):
-                    is_pro = "pro" in m_id
-                    is_flash = "flash" in m_id
-                    version = get_version(m_id)
-                    # Trả về tuple: (Ưu tiên 1: Pro, Ưu tiên 2: Version)
-                    return (is_pro, version)
-                
-                available_models.sort(key=sort_models, reverse=True)
-                model_name = available_models[0]
-                print(f"Đã chọn model tự động: {model_name}")
-    except Exception as e:
-        print(f"Lỗi khi tìm model: {e}")
+    # XẾP HẠNG ƯU TIÊN: Gemini -> Qwen -> GPT-4o
+    providers = []
+    if GEMINI_KEY: providers.append(("Gemini Flash", call_gemini))
+    if OPENROUTER_KEY: providers.append(("Qwen Coder 2.5", call_openrouter_free))
+    if GITHUB_TOKEN: providers.append(("GitHub GPT-4o", call_github_models))
 
-    # Gọi API
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
-    payload = {
-        "contents": [{
-            "parts": [{"text": prompt}]
-        }],
-        "generationConfig": {
-            "temperature": 0.1,
-            "maxOutputTokens": 8192
-        }
-    }
-
-    try:
-        res = requests.post(url, json=payload, timeout=180)
-        
-        if res.status_code != 200:
-            await message.reply(f"❌ Lỗi HTTP {res.status_code} từ {model_name}:\n```{res.text[:300]}```")
-            os.remove(zip_path)
-            shutil.rmtree(orig_dir, ignore_errors=True)
-            shutil.rmtree(fix_dir, ignore_errors=True)
-            return
-            
-        data = res.json()
-        
-        if "error" in data:
-            await message.reply(f"❌ Lỗi Gemini API:\n`{data['error'].get('message', str(data['error']))}`")
-            os.remove(zip_path)
-            shutil.rmtree(orig_dir, ignore_errors=True)
-            shutil.rmtree(fix_dir, ignore_errors=True)
-            return
-            
-        try:
-            ai_reply = data["candidates"][0]["content"]["parts"][0]["text"]
-        except (KeyError, IndexError):
-            await message.reply(f"❌ Không thể đọc kết quả từ Gemini:\n```{str(data)[:300]}```")
-            os.remove(zip_path)
-            shutil.rmtree(orig_dir, ignore_errors=True)
-            shutil.rmtree(fix_dir, ignore_errors=True)
-            return
-
-    except Exception as e:
-        await message.reply(f"❌ Lỗi kết nối: {str(e)}")
+    if not providers:
+        await message.reply("❌ Không có API Key nào được cấu hình.")
         os.remove(zip_path)
         shutil.rmtree(orig_dir, ignore_errors=True)
         shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
-    # Xử lý file AI trả về
+    ai_reply = None
+    error_logs = []
+
+    for provider_name, provider_func in providers:
+        print(f"Đang thử gọi {provider_name}...")
+        reply, err = provider_func(prompt)
+        if reply:
+            ai_reply = reply
+            print(f"-> {provider_name} thành công!")
+            break
+        else:
+            print(f"-> {provider_name} thất bại: {err}")
+            error_logs.append(f"{provider_name}: {err}")
+
+    if not ai_reply:
+        await message.reply(f"❌ Tất cả AI đều thất bại:\n`" + "\n".join(error_logs) + "`")
+        os.remove(zip_path)
+        shutil.rmtree(orig_dir, ignore_errors=True)
+        shutil.rmtree(fix_dir, ignore_errors=True)
+        return
+
+    # Xử lý kết quả
     diff_text = ""
     if "<<<FILE:" in ai_reply:
         parts = ai_reply.split("<<<FILE:")
@@ -219,7 +245,7 @@ async def handle_document(message: types.Message):
                 print(f"Lỗi parse file: {e}")
 
     if not diff_text:
-        await message.reply("⚠️ AI không tìm thấy lỗi hoặc không trả về định dạng hợp lệ.")
+        await message.reply("⚠️ AI không trả về định dạng hợp lệ.")
         os.remove(zip_path)
         shutil.rmtree(orig_dir, ignore_errors=True)
         shutil.rmtree(fix_dir, ignore_errors=True)
@@ -231,7 +257,7 @@ async def handle_document(message: types.Message):
     with open(diff_file_name, 'w') as f:
         f.write(diff_text)
 
-    await message.reply(f"✅ **Đã vá xong bằng {model_name}.**")
+    await message.reply(f"✅ **Đã vá xong.**")
     await bot.send_document(message.chat.id, FSInputFile(diff_file_name), caption="📝 File thay đổi (.diff)")
     await bot.send_document(message.chat.id, FSInputFile(f"{fixed_zip_name}.zip"), caption="📦 Source code đã fix (.zip)")
 
@@ -242,9 +268,8 @@ async def handle_document(message: types.Message):
     shutil.rmtree(fix_dir, ignore_errors=True)
 
 async def main():
-    print("Xóa webhook cũ...")
     await bot.delete_webhook(drop_pending_updates=True)
-    print("Bot đang chạy với Google Gemini Auto (Pro > Flash)...")
+    print("Bot đang chạy với Multi-Free AI...")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
