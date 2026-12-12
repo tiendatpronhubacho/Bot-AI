@@ -21,7 +21,7 @@ if not TELEGRAM_TOKEN or not GEMINI_API_KEY:
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 
-# --- FLASK SERVER (GIỮ RENDER THỨC) ---
+# --- FLASK SERVER ---
 app = Flask(__name__)
 
 @app.route('/')
@@ -32,7 +32,6 @@ def run_flask():
     port = int(os.environ.get("PORT", 8080))
     app.run(host="0.0.0.0", port=port, use_reloader=False)
 
-# --- SYSTEM PROMPT ---
 SYSTEM_PROMPT = """You are an expert iOS reverse engineer and developer.
 The user will provide source code. Analyze it and fix the bugs/errors requested.
 You MUST output the ENTIRE modified file, not just the changed parts.
@@ -44,9 +43,9 @@ Only output the modified files using this format. Do not add any conversational 
 
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    await message.reply(f"🤖 **TienDat Code Analyzer (Gemini)**\n\n"
+    await message.reply(f"🤖 **TienDat Code Analyzer (Gemini Auto)**\n\n"
                         f"💰 Điểm: ∞ (Vô hạn)\n"
-                        f"⚡ Model: Gemini 1.5 Flash\n"
+                        f"⚡ Model: Tự động chọn bản mới nhất.\n"
                         f"📁 Gửi file .zip kèm caption (VD: 'Fix lỗi sandbox_escape.m').")
 
 @dp.message(F.document)
@@ -57,7 +56,6 @@ async def handle_document(message: types.Message):
 
     orig_dir = f"orig_{message.from_user.id}"
     fix_dir = f"fix_{message.from_user.id}"
-    
     shutil.rmtree(orig_dir, ignore_errors=True)
     shutil.rmtree(fix_dir, ignore_errors=True)
     os.makedirs(orig_dir, exist_ok=True)
@@ -74,10 +72,10 @@ async def handle_document(message: types.Message):
 
     await message.reply("⏳ Đang lọc source code và gửi cho Gemini phân tích...")
 
-    # --- BỘ LỌC CODE ---
+    # Lọc file
     EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage'}
     ALLOWED_EXTS = {'.c', '.m', '.swift', '.h', '.cpp', '.hpp', '.plist'}
-    MAX_CHARS = 200000 # Gemini 1.5 Flash có context lên tới 1 triệu token, nên có thể gửi rất nhiều code
+    MAX_CHARS = 200000 
     caption_text = message.caption or "Fix bug"
 
     valid_files = []
@@ -100,11 +98,9 @@ async def handle_document(message: types.Message):
         try:
             with open(filepath, 'r', errors='ignore') as f:
                 content = f.read()
-            
             if len(code_contents) + len(content) > MAX_CHARS:
-                code_contents += f"\n--- FILE BỊ BỎ QUA (Quá giới hạn): {rel_path} ---\n"
+                code_contents += f"\n--- FILE BỊ BỎ QUA: {rel_path} ---\n"
                 continue
-                
             code_contents += f"\n--- FILE: {rel_path} ---\n{content}\n"
         except Exception:
             pass
@@ -116,12 +112,24 @@ async def handle_document(message: types.Message):
         shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
-    # --- GỌI GEMINI API ---
     prompt = f"{SYSTEM_PROMPT}\n\nYêu cầu: {caption_text}\n\nSource code:\n{code_contents}"
     
-    # Endpoint của Gemini
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}"
-    
+    # --- TỰ ĐỘNG LẤY MODEL GEMINI ---
+    model_name = "gemini-2.0-flash" # Fallback mặc định
+    try:
+        res_models = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}", timeout=10)
+        if res_models.status_code == 200:
+            models = res_models.json().get("models", [])
+            # Ưu tiên tìm các model 2.0-flash hoặc 1.5-flash mới nhất
+            for m in models:
+                m_id = m["name"].split("/")[-1] # Lấy phần sau dấu '/'
+                if "gemini-2.0-flash" in m_id or "gemini-1.5-flash-latest" in m_id:
+                    model_name = m_id
+                    break
+    except Exception:
+        pass
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
     payload = {
         "contents": [{
             "parts": [{"text": prompt}]
@@ -136,7 +144,7 @@ async def handle_document(message: types.Message):
         res = requests.post(url, json=payload, timeout=180)
         
         if res.status_code != 200:
-            await message.reply(f"❌ Lỗi HTTP {res.status_code} từ Gemini:\n```{res.text[:300]}```")
+            await message.reply(f"❌ Lỗi HTTP {res.status_code} từ {model_name}:\n```{res.text[:300]}```")
             os.remove(zip_path)
             shutil.rmtree(orig_dir, ignore_errors=True)
             shutil.rmtree(fix_dir, ignore_errors=True)
@@ -151,7 +159,6 @@ async def handle_document(message: types.Message):
             shutil.rmtree(fix_dir, ignore_errors=True)
             return
             
-        # Trích xuất câu trả lời của Gemini
         try:
             ai_reply = data["candidates"][0]["content"]["parts"][0]["text"]
         except (KeyError, IndexError):
@@ -168,7 +175,7 @@ async def handle_document(message: types.Message):
         shutil.rmtree(fix_dir, ignore_errors=True)
         return
 
-    # --- XỬ LÝ KẾT QUẢ ---
+    # Xử lý file AI trả về
     diff_text = ""
     if "<<<FILE:" in ai_reply:
         parts = ai_reply.split("<<<FILE:")
@@ -208,7 +215,6 @@ async def handle_document(message: types.Message):
     await bot.send_document(message.chat.id, FSInputFile(diff_file_name), caption="📝 File thay đổi (.diff)")
     await bot.send_document(message.chat.id, FSInputFile(f"{fixed_zip_name}.zip"), caption="📦 Source code đã fix (.zip)")
 
-    # Dọn dẹp
     os.remove(zip_path)
     os.remove(diff_file_name)
     os.remove(f"{fixed_zip_name}.zip")
@@ -218,7 +224,7 @@ async def handle_document(message: types.Message):
 async def main():
     print("Xóa webhook cũ...")
     await bot.delete_webhook(drop_pending_updates=True)
-    print("Bot đang chạy với Google Gemini...")
+    print("Bot đang chạy với Google Gemini Auto...")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
