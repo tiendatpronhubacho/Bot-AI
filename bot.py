@@ -47,7 +47,7 @@ dp  = Dispatcher()
 app = Flask(__name__)
 
 @app.route('/')
-def health_check(): return "OMNIPOTENT OMEGA ONLINE", 200
+def health_check(): return "ABSOLUTE INFINITY ONLINE", 200
 
 def run_flask():
     port = int(os.environ.get("PORT", 8080))
@@ -433,13 +433,70 @@ def analyze_and_patch_ipa(ipa_path, user_id):
         return None, f"❌ Error: {e}"
 
 # ============================================================
+# [9.5] CONSTANT STRING PATCHER (Đổi Key Gốc thành Key Mới)
+# ============================================================
+def patch_constant_string(ipa_path, user_id, original_key, new_key):
+    extract = f"extract_{int(time.time())}"
+    os.makedirs(extract, exist_ok=True)
+    
+    try:
+        with zipfile.ZipFile(ipa_path, 'r') as z: z.extractall(extract)
+        payload = os.path.join(extract, "Payload")
+        if not os.path.exists(payload): return None, "No Payload dir."
+        
+        apps = [d for d in os.listdir(payload) if d.endswith(".app")]
+        if not apps: return None, "No .app found."
+        app_dir = apps[0]
+        app_path = os.path.join(payload, app_dir)
+        bin_name = app_dir.replace(".app", "")
+        bin_path = os.path.join(app_path, bin_name)
+        
+        if not os.path.exists(bin_path):
+            return None, "Binary not found."
+
+        with open(bin_path, "rb") as f:
+            data = bytearray(f.read())
+            
+        original_bytes = original_key.encode('utf-8')
+        new_bytes = new_key.encode('utf-8')
+        
+        # Tìm vị trí key gốc trong file
+        idx = data.find(original_bytes)
+        if idx == -1:
+            shutil.rmtree(extract, ignore_errors=True)
+            return None, f"⚠️ Không tìm thấy key gốc `{original_key}` trong file Binary."
+            
+        # Ghi đè key mới + bù các ký tự null (0x00) để xóa dấu vết key cũ
+        padded_new_bytes = new_bytes + b'\x00' * (len(original_bytes) - len(new_bytes))
+        data[idx:idx+len(original_bytes)] = padded_new_bytes
+        
+        with open(bin_path, "wb") as f:
+            f.write(data)
+            
+        # Nén lại
+        out_ipa = f"KeyPatched_{user_id}.ipa"
+        with zipfile.ZipFile(out_ipa, "w", zipfile.ZIP_DEFLATED) as z:
+            for root, _, files in os.walk(extract):
+                for fn in files:
+                    fp = os.path.join(root, fn)
+                    z.write(fp, os.path.relpath(fp, extract))
+                    
+        shutil.rmtree(extract, ignore_errors=True)
+        return out_ipa, f"✅ Đã đổi key `{original_key}` thành `{new_key}`.\n👉 Hãy cài file IPA này và nhập key `{new_key}`."
+        
+    except Exception as e:
+        shutil.rmtree(extract, ignore_errors=True)
+        return None, f"❌ Error: {e}"
+
+# ============================================================
 # [10] TELEGRAM HANDLERS
 # ============================================================
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     await message.reply(
-        "⚡ **THE ORIGIN V48 - OMNIPOTENT OMEGA**\n\n"
+        "⚡ **THE ORIGIN V49 - ABSOLUTE INFINITY**\n\n"
         "🔪 Send IPA to auto-inject Frida + Hook Script.\n"
+        "🔑 `/patch_key [key_goc] [key_moi]` — Đổi key offline (Reply file IPA).\n"
         "🛠️ `/make_mod [name] [desc]` — AI writes Tweak & builds `.dylib` via GitHub.\n"
         "🎭 `/mode [normal|coder|god|hacker]` — change persona.\n"
         "🎨 `/imagine <prompt>` — draw image.\n"
@@ -448,6 +505,39 @@ async def cmd_start(message: types.Message):
         "🖼 Send image / 🎤 voice — process media.\n"
         "🧹 `/clear` — wipe memory."
     )
+
+@dp.message(Command("patch_key"))
+async def cmd_patch_key(message: types.Message):
+    # Cú pháp: /patch_key [key_goc] [key_moi] (kèm file IPA)
+    if not message.reply_to_message or not message.reply_to_message.document:
+        return await message.reply("👉 Hãy **Reply (Trả lời)** vào file IPA và gõ:\n`/patch_key [key_gốc] [key_mới]`\nVí dụ: `/patch_key aimipa_123 aaaa`")
+        
+    args = message.text.split(maxsplit=2)
+    if len(args) < 3:
+        return await message.reply("❌ Sai cú pháp. Dùng: `/patch_key [key_gốc] [key_mới]`")
+        
+    original_key = args[1]
+    new_key = args[2]
+    
+    doc = message.reply_to_message.document
+    if not doc.file_name.endswith(".ipa"):
+        return await message.reply("❌ File reply phải là file `.ipa`.")
+        
+    status = await message.reply("⏳ Đang tải file IPA...")
+    path = f"temp_{message.from_user.id}.ipa"
+    await bot.download_file((await bot.get_file(doc.file_id)).file_path, path)
+    
+    await status.edit_text(f"🔨 Đang tìm và thay thế key `{original_key}`...")
+    out_ipa, log = await asyncio.to_thread(patch_constant_string, path, message.from_user.id, original_key, new_key)
+    
+    if out_ipa and os.path.exists(out_ipa):
+        await status.edit_text(f"✅ **Thành Công!**\n\n{log}")
+        await bot.send_document(message.chat.id, FSInputFile(out_ipa), caption=f"📦 IPA đã Patch Key thành: {new_key}")
+        os.remove(out_ipa)
+    else:
+        await status.edit_text(f"❌ **Thất bại!**\n{log}")
+        
+    os.remove(path)
 
 @dp.message(Command("mode"))
 async def cmd_mode(message: types.Message):
@@ -656,7 +746,7 @@ async def handle_text(message: types.Message):
 # [11] BOOT
 # ============================================================
 async def main():
-    print("[+] THE ORIGIN V48 - OMNIPOTENT OMEGA — Booting...")
+    print("[+] THE ORIGIN V49 - ABSOLUTE INFINITY — Booting...")
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
 
