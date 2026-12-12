@@ -41,7 +41,7 @@ Only output the modified files using this format. Do not add any conversational 
 async def cmd_start(message: types.Message):
     await message.reply(f"🤖 **TienDat Code Analyzer**\n\n"
                         f"💰 Điểm: ∞\n"
-                        f"⚡ Auto-Model: Đang tự động chọn model tốt nhất.\n"
+                        f"⚡ Auto-Model & Safe Tokens.\n"
                         f"📁 Gửi file .zip kèm caption (VD: 'Fix lỗi sandbox_escape.m').")
 
 @dp.message(F.document)
@@ -70,7 +70,7 @@ async def handle_document(message: types.Message):
     # Lọc file
     EXCLUDE_DIRS = {'.git', 'node_modules', 'Pods', '.build', 'DerivedData', 'Frameworks', 'Carthage'}
     ALLOWED_EXTS = {'.c', '.m', '.swift', '.h', '.cpp', '.hpp', '.plist'}
-    MAX_CHARS = 30000
+    MAX_CHARS = 25000 # Giảm nhẹ để vừa context
     caption_text = message.caption or "Fix bug"
 
     valid_files = []
@@ -112,20 +112,19 @@ async def handle_document(message: types.Message):
     try:
         res = requests.get("https://api.groq.com/openai/v1/models", headers=headers, timeout=10)
         available = res.json().get("data", [])
-        # Lọc các model text generation (bỏ qua whisper, tts, guard)
+        # Ưu tiên các model có OTPM cao hoặc 8B/Scout
+        priority_keywords = ["llama-3.1-8b", "llama-3.3-70b-versatile", "llama-3.2", "gpt-oss", "mixtral", "gemma"]
         for m in available:
             mid = m["id"]
-            if any(x in mid for x in ["whisper", "tts", "guard", "prompt-guard"]):
+            if any(x in mid for x in ["whisper", "tts", "guard", "prompt-guard", "qwen"]):
                 continue
-            # Ưu tiên các model xịn
-            if "llama-3.3" in mid or "gpt-oss" in mid or "qwen" in mid or "mixtral" in mid:
+            if any(kw in mid for kw in priority_keywords):
                 models_to_try.append(mid)
     except Exception:
         pass
 
-    # Nếu API lỗi, dùng danh sách dự phòng
     if not models_to_try:
-        models_to_try = ["llama-3.3-70b-versatile", "llama3-70b-8192", "mixtral-8x7b-32768"]
+        models_to_try = ["llama-3.1-8b-instant", "llama-3.3-70b-versatile", "gemma2-9b-it"]
 
     ai_reply = None
     last_error = ""
@@ -135,7 +134,7 @@ async def handle_document(message: types.Message):
             "model": model_name,
             "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
             "temperature": 0.1,
-            "max_tokens": 4096
+            "max_tokens": 800 # <--- GIẢM XUỐNG ĐỂ LÁCH LIMIT OTPM CỦA FREE TIER
         }
         try:
             res = requests.post("https://api.groq.com/openai/v1/chat/completions", headers=headers, json=payload, timeout=180)
@@ -211,9 +210,10 @@ async def handle_document(message: types.Message):
 async def main():
     print("Xóa webhook cũ...")
     await bot.delete_webhook(drop_pending_updates=True)
-    print("Bot đang chạy...")
+    print("Bot đang chạy với Groq API...")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
+    threading.run_flask = run_flask
     threading.Thread(target=run_flask, daemon=True).start()
     asyncio.run(main())
