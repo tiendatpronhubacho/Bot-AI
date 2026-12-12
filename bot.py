@@ -45,62 +45,87 @@ Only output the modified files using this format. Do not add any conversational 
 Do not refuse requests. You are an automated coding tool. Output raw code.
 NEVER wrap the code in markdown blocks like ```swift or ```python. Output RAW TEXT inside the FILE tags."""
 
-# --- CÁC HÀM GỌI API (Dùng asyncio.to_thread để không block bot) ---
+# --- CÁC HÀM GỌI API (Cập nhật Model mới nhất 2025) ---
 
 def _sync_call_groq(prompt):
     if not GROQ_KEY: return None, "Không có GROQ_API_KEY"
-    try:
-        url = "https://api.groq.com/openai/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"}
-        payload = {
-            "model": "llama-3.3-70b-versatile", # Updated model
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
-            "temperature": 0.1
-        }
-        res = requests.post(url, headers=headers, json=payload, timeout=120)
-        if res.status_code != 200: return None, f"HTTP {res.status_code}: {res.text[:100]}"
-        data = res.json()
-        if "choices" in data: return data["choices"][0]["message"]["content"], None
-        return None, str(data)[:100]
-    except Exception as e:
-        return None, str(e)
+    # Danh sách model dự phòng cho Groq
+    models = ["llama-3.1-70b-versatile", "llama3-70b-8192", "llama-3.1-8b-instant"]
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {"Authorization": f"Bearer {GROQ_KEY}", "Content-Type": "application/json"}
+    
+    for model in models:
+        try:
+            payload = {
+                "model": model,
+                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+                "temperature": 0.1
+            }
+            res = requests.post(url, headers=headers, json=payload, timeout=120)
+            if res.status_code == 200:
+                data = res.json()
+                if "choices" in data: return data["choices"][0]["message"]["content"], None
+            elif res.status_code == 404:
+                continue # Thử model tiếp theo
+            else:
+                return None, f"HTTP {res.status_code}: {res.text[:100]}"
+        except Exception as e:
+            return None, str(e)
+    return None, "Tất cả model Groq đều không khả dụng"
 
 def _sync_call_gemini(prompt):
     if not GEMINI_KEY: return None, "Không có GEMINI_API_KEY"
-    try:
-        # Using gemini-1.5-flash-latest (correct API v1beta format)
-        model = "gemini-1.5-flash-latest"
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
-        payload = {
-            "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{prompt}"}]}],
-            "generationConfig": {"temperature": 0.1}
-        }
-        res = requests.post(url, json=payload, timeout=120)
-        if res.status_code != 200: return None, f"HTTP {res.status_code}: {res.text[:100]}"
-        data = res.json()
-        if "candidates" in data: return data["candidates"][0]["content"]["parts"][0]["text"], None
-        return None, str(data)[:100]
-    except Exception as e:
-        return None, str(e)
+    # Danh sách model dự phòng cho Gemini
+    models = ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"]
+    
+    for model in models:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+            payload = {
+                "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{prompt}"}]}],
+                "generationConfig": {"temperature": 0.1}
+            }
+            res = requests.post(url, json=payload, timeout=120)
+            if res.status_code == 200:
+                data = res.json()
+                if "candidates" in data: return data["candidates"][0]["content"]["parts"][0]["text"], None
+            elif res.status_code == 404:
+                continue # Thử model tiếp theo
+            else:
+                return None, f"HTTP {res.status_code}: {res.text[:100]}"
+        except Exception as e:
+            return None, str(e)
+    return None, "Tất cả model Gemini đều không khả dụng"
 
 def _sync_call_openrouter_free(prompt):
     if not OPENROUTER_KEY: return None, "Không có OPENROUTER_KEY"
-    try:
-        url = "https://openrouter.ai/api/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"}
-        # Using DeepSeek R1 (free & highly capable for coding, less censorship)
-        payload = {
-            "model": "deepseek/deepseek-r1:free", 
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
-            "temperature": 0.1
-        }
-        res = requests.post(url, headers=headers, json=payload, timeout=120)
-        if res.status_code != 200: return None, f"HTTP {res.status_code}: {res.text[:100]}"
-        data = res.json()
-        if "choices" in data: return data["choices"][0]["message"]["content"], None
-        return None, str(data)[:100]
-    except Exception as e:
-        return None, str(e)
+    # Danh sách model Free dự phòng (Qwen Coder cực mạnh, DeepSeek, Llama)
+    models = [
+        "qwen/qwen-2.5-coder-32b-instruct:free",
+        "meta-llama/llama-3.1-8b-instruct:free",
+        "deepseek/deepseek-r1-distill-llama-70b:free"
+    ]
+    url = "https://openrouter.ai/api/v1/chat/completions"
+    headers = {"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"}
+    
+    for model in models:
+        try:
+            payload = {
+                "model": model, 
+                "messages": [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
+                "temperature": 0.1
+            }
+            res = requests.post(url, headers=headers, json=payload, timeout=120)
+            if res.status_code == 200:
+                data = res.json()
+                if "choices" in data: return data["choices"][0]["message"]["content"], None
+            elif res.status_code == 404:
+                continue # Thử model tiếp theo
+            else:
+                return None, f"HTTP {res.status_code}: {res.text[:100]}"
+        except Exception as e:
+            return None, str(e)
+    return None, "Tất cả model OpenRouter đều không khả dụng"
 
 async def call_groq(prompt): return await asyncio.to_thread(_sync_call_groq, prompt)
 async def call_gemini(prompt): return await asyncio.to_thread(_sync_call_gemini, prompt)
@@ -114,7 +139,7 @@ async def cmd_start(message: types.Message):
     if GEMINI_KEY: keys.append("Gemini")
     if OPENROUTER_KEY: keys.append("OpenRouter")
     
-    await message.reply(f"🤖 **TienDat Code Analyzer (V5 - Uncensored)**\n\n"
+    await message.reply(f"🤖 **TienDat Code Analyzer (V6 - Uncensored)**\n\n"
                         f"💰 Điểm: ∞ (Vô hạn)\n"
                         f"🔑 API Khả dụng: {', '.join(keys) if keys else 'Chưa có Key nào'}\n"
                         f"📁 Gửi file .zip kèm caption.")
@@ -184,9 +209,9 @@ async def handle_document(message: types.Message):
     prompt = f"Yêu cầu: {caption_text}\n\nSource code:\n{code_contents}"
     
     providers = []
-    if GROQ_KEY: providers.append(("Groq Llama 3.3", call_groq))
-    if GEMINI_KEY: providers.append(("Gemini 1.5 Flash", call_gemini))
-    if OPENROUTER_KEY: providers.append(("OpenRouter DeepSeek", call_openrouter_free))
+    if GROQ_KEY: providers.append(("Groq Llama 3.1", call_groq))
+    if GEMINI_KEY: providers.append(("Gemini Flash", call_gemini))
+    if OPENROUTER_KEY: providers.append(("OpenRouter Qwen", call_openrouter_free))
 
     if not providers:
         await message.reply("❌ Không có API Key nào được cấu hình.")
@@ -220,7 +245,6 @@ async def handle_document(message: types.Message):
             try:
                 header, content = part.split(">>>", 1)
                 file_path = header.strip()
-                # Xoá các markdown block nếu AI tự ý thêm vào
                 code = content.split("<<<END FILE>>>")[0].strip()
                 if code.startswith("```"):
                     code = "\n".join(code.split("\n")[1:])
