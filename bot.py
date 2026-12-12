@@ -38,10 +38,10 @@ WORKER_URL     = clean_key(os.environ.get("WORKER_URL"))
 GEMINI_KEY     = clean_key(os.environ.get("GEMINI_API_KEY"))
 GROQ_KEY       = clean_key(os.environ.get("GROQ_API_KEY"))
 OPENROUTER_KEY = clean_key(os.environ.get("OPENROUTER_KEY"))
-NVIDIA_KEY     = clean_key(os.environ.get("NVIDIA_API_KEY") or os.environ.get("NVIDIA_NIM_API_KEY"))
-CLOUDFLARE_ACCOUNT_ID = clean_key(os.environ.get("CLOUDFLARE_ACCOUNT_ID"))
-CLOUDFLARE_API_TOKEN = clean_key(os.environ.get("CLOUDFLARE_API_TOKEN"))
-AGNES_KEY      = clean_key(os.environ.get("AGNES_API_KEY"))
+NVIDIA_KEY     = clean_key(os.environ.get("NVIDIA_KEY") or os.environ.get("NVIDIA_API_KEY") or os.environ.get("NVIDIA_NIM_API_KEY"))
+CLOUDFLARE_ACCOUNT_ID = clean_key(os.environ.get("CF_ACCOUNT_ID") or os.environ.get("CLOUDFLARE_ACCOUNT_ID"))
+CLOUDFLARE_API_TOKEN = clean_key(os.environ.get("CF_API_TOKEN") or os.environ.get("CLOUDFLARE_API_TOKEN"))
+AGNES_KEY      = clean_key(os.environ.get("AGNES_KEY") or os.environ.get("AGNES_API_KEY"))
 AGNES_BASE_URL = clean_key(os.environ.get("AGNES_BASE_URL"))
 AGNES_MODEL    = clean_key(os.environ.get("AGNES_MODEL"))
 
@@ -136,8 +136,12 @@ def pick_sys_prompt(mode):
 async def agentic_chat_stream(message: Message, user_id: int, user_text: str):
     mode = get_mode(user_id)
     sys_prompt = pick_sys_prompt(mode)
-    history = get_context(user_id)
-    full_prompt = f"History:\n{history}\nUser: {user_text}"
+    # Giới hạn ngữ cảnh để tránh vượt TPM của các provider (đặc biệt Groq).
+    history = get_context(user_id, limit=8)[-3000:]
+    bounded_user_text = user_text[:15000]
+    if len(user_text) > len(bounded_user_text):
+        bounded_user_text += "\n\n[Phần nội dung còn lại đã được lược bớt để phù hợp giới hạn request.]"
+    full_prompt = f"History:\n{history}\nUser: {bounded_user_text}"
 
     msg = await message.reply("🧠 processing...")
 
@@ -192,6 +196,8 @@ async def agentic_chat_stream(message: Message, user_id: int, user_text: str):
             "key": CLOUDFLARE_API_TOKEN,
             "model": os.environ.get("CLOUDFLARE_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
         })
+    # Agnes cần URL và model do người dùng cung cấp; chỉ có API key là chưa đủ
+    # để xác định endpoint chính xác, nên không tự đoán URL/model.
     if AGNES_KEY and AGNES_BASE_URL and AGNES_MODEL:
         providers.append({
             "name": "Agnes", "url": AGNES_BASE_URL.rstrip("/") + "/chat/completions",
