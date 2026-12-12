@@ -147,46 +147,64 @@ async def agentic_chat_stream(message: Message, user_id: int, user_text: str):
                     return
         except: pass
 
-    if OPENROUTER_KEY:
+    # Ưu tiên Groq khi GROQ_API_KEY có mặt; OpenRouter chỉ là fallback.
+    if GROQ_KEY:
+        provider = "Groq"
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        api_key = GROQ_KEY
+        model = "llama-3.3-70b-versatile"
+    elif OPENROUTER_KEY:
+        provider = "OpenRouter"
         url = "https://openrouter.ai/api/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {OPENROUTER_KEY}", "Content-Type": "application/json"}
-        payload = {
-            "model": "qwen/qwen-2.5-coder-32b-instruct:free",
-            "messages": [{"role":"system","content":sys_prompt},{"role":"user","content":full_prompt}],
-            "temperature": 0.3, "stream": True
-        }
-        try:
-            async with httpx.AsyncClient(timeout=120) as client:
-                async with client.stream("POST", url, headers=headers, json=payload) as resp:
-                    if resp.status_code != 200: return await msg.edit_text(f"❌ API error {resp.status_code}")
-                    full_text = ""
-                    last = time.time()
-                    async for line in resp.aiter_lines():
-                        if line.startswith("data: ") and line != "data: [DONE]":
-                            try:
-                                delta = json.loads(line[6:])["choices"][0]["delta"].get("content","")
-                                full_text += delta
-                                if time.time() - last > 1.5:
-                                    try: await msg.edit_text(full_text + " ✍️")
-                                    except: pass
-                                    last = time.time()
-                            except: pass
-                    
-                    m = re.search(r"\[SEARCH:\s*(.*?)\]", full_text, re.IGNORECASE)
-                    if m:
-                        q = m.group(1)
-                        await msg.edit_text(f"🔍 searching: **{q}**...")
-                        results = await asyncio.to_thread(search_web, q)
-                        fp = f"Question: {user_text}\nSearch:\n{results}\n\nAnswer."
-                        r2 = await client.post(url, headers=headers, json={**payload, "stream": False, "messages":[{"role":"system","content":sys_prompt},{"role":"user","content":fp}]}, timeout=120)
-                        if r2.status_code == 200: full_text = r2.json()["choices"][0]["message"]["content"]
-                    
-                    await msg.edit_text(full_text if full_text else "⚠️ empty reply")
-                    save_chat(user_id, "User", user_text)
-                    save_chat(user_id, "AI", full_text)
-                    return
-        except: pass
-    await msg.edit_text("⚠️ AI unreachable.")
+        api_key = OPENROUTER_KEY
+        model = "qwen/qwen-2.5-coder-32b-instruct:free"
+    else:
+        return await msg.edit_text("⚠️ Chưa cấu hình GROQ_API_KEY hoặc OPENROUTER_KEY trên Render.")
+
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    payload = {
+        "model": model,
+        "messages": [{"role":"system","content":sys_prompt},{"role":"user","content":full_prompt}],
+        "temperature": 0.3, "stream": True
+    }
+    try:
+        async with httpx.AsyncClient(timeout=120) as client:
+            async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                if resp.status_code != 200:
+                    detail = (await resp.aread()).decode("utf-8", errors="replace")
+                    return await msg.edit_text(f"❌ {provider} API error {resp.status_code}: {detail[:900]}")
+                full_text = ""
+                last = time.time()
+                async for line in resp.aiter_lines():
+                    if line.startswith("data: ") and line != "data: [DONE]":
+                        try:
+                            delta = json.loads(line[6:])["choices"][0]["delta"].get("content","")
+                            full_text += delta
+                            if time.time() - last > 1.5:
+                                try: await msg.edit_text(full_text + " ✍️")
+                                except: pass
+                                last = time.time()
+
+                        except: pass
+
+                m = re.search(r"\\[SEARCH:\\s*(.*?)\\]", full_text, re.IGNORECASE)
+                if m:
+                    q = m.group(1)
+                    await msg.edit_text(f"🔍 searching: **{q}**...")
+                    results = await asyncio.to_thread(search_web, q)
+                    fp = f"Question: {user_text}\\nSearch:\\n{results}\\n\\nAnswer."
+                    r2 = await client.post(url, headers=headers, json={**payload, "stream": False, "messages":[{"role":"system","content":sys_prompt},{"role":"user","content":fp}]}, timeout=120)
+                    if r2.status_code == 200:
+                        full_text = r2.json()["choices"][0]["message"]["content"]
+                    else:
+                        return await msg.edit_text(f"❌ {provider} search-answer error {r2.status_code}: {r2.text[:700]}")
+
+                await msg.edit_text(full_text if full_text else "⚠️ empty reply")
+                save_chat(user_id, "User", user_text)
+                save_chat(user_id, "AI", full_text)
+                return
+    except Exception as e:
+        return await msg.edit_text(f"❌ {provider} connection error: {str(e)[:700]}")
 
 # ============================================================
 # [6] MEDIA PIPELINE
