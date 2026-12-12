@@ -24,7 +24,7 @@ from capstone.arm64 import *
 from datetime import datetime
 from flask import Flask
 from aiogram import Bot, Dispatcher, F, types
-from aiogram.types import FSInputFile, Message
+from aiogram.types import FSInputFile, Message, BotCommand
 from aiogram.filters import Command
 
 # ============================================================
@@ -42,12 +42,15 @@ OPENROUTER_KEY = clean_key(os.environ.get("OPENROUTER_KEY"))
 FRIDA_GADGET_URL = "https://github.com/frida/frida/releases/download/16.2.1/frida-gadget-16.2.1-ios-universal.dylib.gz"
 FRIDA_GADGET = "FridaGadget.dylib"
 
+# Lưu trữ file tạm của từng user
+USER_FILES = {} 
+
 bot = Bot(token=TELEGRAM_TOKEN)
 dp  = Dispatcher()
 app = Flask(__name__)
 
 @app.route('/')
-def health_check(): return "ABSOLUTE INFINITY ONLINE", 200
+def health_check(): return "TACTICAL COMMANDER ONLINE", 200
 
 def run_flask():
     port = int(os.environ.get("PORT", 8080))
@@ -340,13 +343,11 @@ include $(THEOS)/makefiles/tweak.mk
     await message.edit_text("⚠️ Timeout waiting for build.")
 
 # ============================================================
-# [9] IPA ANALYZER & MOD FACTORY ENGINE
+# [9] TACTICAL CRACK MODULES (CHỈ CHẠY KHI CÓ LỆNH)
 # ============================================================
-def analyze_and_patch_ipa(ipa_path, user_id):
-    log = []
+def module_get_strings(ipa_path):
     extract = f"extract_{int(time.time())}"
     os.makedirs(extract, exist_ok=True)
-
     try:
         with zipfile.ZipFile(ipa_path,"r") as z: z.extractall(extract)
         payload = os.path.join(extract,"Payload")
@@ -357,123 +358,55 @@ def analyze_and_patch_ipa(ipa_path, user_id):
         bin_name = app_dir.replace(".app","")
         bin_path = os.path.join(app_path, bin_name)
 
-        # Check FairPlay & Strip Encryption Flag
-        try:
-            b = lief.parse(bin_path)
-            if b:
-                if b.has_encryption_info:
-                    log.append("⚠️ Cờ FairPlay Encryption tồn tại. Đang cố gắng xóa cờ (cryptid=0)...")
-                    for cmd in b.commands:
-                        if cmd.command == lief.MachO.LoadCommand.TYPE.ENCRYPTION_INFO_64:
-                            cmd.crypt_id = 0
-                    b.write(bin_path)
-                    log.append("🔸 Đã xóa cờ mã hóa khỏi Header.")
-                else:
-                    log.append("✅ File không bị mã hóa (cryptid=0).")
-        except Exception as e: 
-            log.append(f"⚠️ Lỗi check FairPlay: {e}")
-
-        engine = "native"
-        unity_dll = os.path.join(app_path, "Data","Managed","Assembly-CSharp.dll")
-        jsbundle = os.path.join(app_path,"main.jsbundle")
-        
-        if os.path.exists(unity_dll): engine = "unity"; log.append("🎯 Engine: Unity")
-        elif os.path.exists(jsbundle): engine = "react-native"; log.append("🎯 Engine: React Native")
-
-        # Inject Frida
-        if os.path.exists(FRIDA_GADGET) and os.path.exists(bin_path):
-            fw_dir = os.path.join(app_path, "Frameworks")
-            os.makedirs(fw_dir, exist_ok=True)
-            shutil.copy(FRIDA_GADGET, os.path.join(fw_dir, FRIDA_GADGET))
-            try:
-                b = lief.parse(bin_path)
-                if b:
-                    b.add_library("@executable_path/Frameworks/FridaGadget.dylib")
-                    b.write(bin_path)
-                    log.append("🔸 Đã nhúng Frida Gadget.")
-            except Exception as e: 
-                log.append(f"⚠️ Lỗi inject Frida Gadget: {e}")
-
-        # Generate hook.js
-        frida_code = """
-        if (ObjC.available) {
-            try {
-                var UD = ObjC.classes.NSUserDefaults;
-                Interceptor.attach(UD['- boolForKey:'].implementation, {
-                    onEnter: function(a){ this.k = new ObjC.Object(a[2]).toString().toLowerCase(); },
-                    onLeave: function(r){
-                        if (this.k.indexOf("premium")!==-1 || this.k.indexOf("vip")!==-1 || this.k.indexOf("purchase")!==-1) r.replace(1);
-                    }
-                });
-            } catch(e){}
-            try {
-                var AC = ObjC.classes.UIAlertController;
-                Interceptor.attach(AC['+ alertControllerWithTitle:message:preferredStyle:'].implementation, {
-                    onLeave: function(r){ r.replace(ptr(0)); }
-                });
-            } catch(e){}
-        }
-        """
-        with open(os.path.join(app_path, "hook.js"), "w") as f: f.write(frida_code)
-        log.append("🔸 Đã tạo file hook.js.")
-
-        # Repack
-        out_ipa = f"ModFactory_{user_id}.ipa"
-        with zipfile.ZipFile(out_ipa,"w",zipfile.ZIP_DEFLATED) as z:
-            for root,_,files in os.walk(extract):
-                for fn in files:
-                    fp = os.path.join(root,fn)
-                    z.write(fp, os.path.relpath(fp,extract))
+        with open(bin_path, "rb") as f: data = f.read()
+        keywords = [b"http://", b"https://", b"vip", b"premium", b"key", b"license", b"isEqualToString"]
+        found = []
+        for kw in keywords:
+            start = 0
+            while True:
+                idx = data.find(kw, start)
+                if idx == -1: break
+                chunk = data[idx:idx+60]
+                str_val = re.sub(rb'[^\x20-\x7E]', b'', chunk).decode('utf-8', errors='ignore')
+                if str_val and str_val not in found: found.append(str_val)
+                start = idx + 1
+                if len(found) > 300: break
+            if len(found) > 300: break
 
         shutil.rmtree(extract, ignore_errors=True)
-        return out_ipa, "\n".join(log)
-
+        out = f"Strings_{int(time.time())}.txt"
+        with open(out, "w") as f: f.write("=== STRINGS ===\n" + "\n".join(found))
+        return out, f"Tìm thấy {len(found)} chuỗi."
     except Exception as e:
         shutil.rmtree(extract, ignore_errors=True)
-        return None, f"❌ Error: {e}"
+        return None, str(e)
 
-# ============================================================
-# [9.5] CONSTANT STRING PATCHER (Đổi Key Gốc thành Key Mới)
-# ============================================================
-def patch_constant_string(ipa_path, user_id, original_key, new_key):
+def module_patch_key(ipa_path, user_id, old_key, new_key):
     extract = f"extract_{int(time.time())}"
     os.makedirs(extract, exist_ok=True)
-    
     try:
-        with zipfile.ZipFile(ipa_path, 'r') as z: z.extractall(extract)
-        payload = os.path.join(extract, "Payload")
-        if not os.path.exists(payload): return None, "No Payload dir."
-        
+        with zipfile.ZipFile(ipa_path,"r") as z: z.extractall(extract)
+        payload = os.path.join(extract,"Payload")
         apps = [d for d in os.listdir(payload) if d.endswith(".app")]
-        if not apps: return None, "No .app found."
-        app_dir = apps[0]
+        app_dir  = apps[0]
         app_path = os.path.join(payload, app_dir)
-        bin_name = app_dir.replace(".app", "")
+        bin_name = app_dir.replace(".app","")
         bin_path = os.path.join(app_path, bin_name)
-        
-        if not os.path.exists(bin_path):
-            return None, "Binary not found."
 
-        with open(bin_path, "rb") as f:
-            data = bytearray(f.read())
+        with open(bin_path, "rb") as f: data = bytearray(f.read())
             
-        original_bytes = original_key.encode('utf-8')
-        new_bytes = new_key.encode('utf-8')
-        
-        # Tìm vị trí key gốc trong file
-        idx = data.find(original_bytes)
+        old_b = old_key.encode('utf-8')
+        new_b = new_key.encode('utf-8')
+        idx = data.find(old_b)
         if idx == -1:
             shutil.rmtree(extract, ignore_errors=True)
-            return None, f"⚠️ Không tìm thấy key gốc `{original_key}` trong file Binary."
+            return None, f"Không tìm thấy key `{old_key}` trong file."
             
-        # Ghi đè key mới + bù các ký tự null (0x00) để xóa dấu vết key cũ
-        padded_new_bytes = new_bytes + b'\x00' * (len(original_bytes) - len(new_bytes))
-        data[idx:idx+len(original_bytes)] = padded_new_bytes
+        padded = new_b + b'\x00' * (len(old_b) - len(new_b))
+        data[idx:idx+len(old_b)] = padded
         
-        with open(bin_path, "wb") as f:
-            f.write(data)
-            
-        # Nén lại
+        with open(bin_path, "wb") as f: f.write(data)
+        
         out_ipa = f"KeyPatched_{user_id}.ipa"
         with zipfile.ZipFile(out_ipa, "w", zipfile.ZIP_DEFLATED) as z:
             for root, _, files in os.walk(extract):
@@ -482,11 +415,118 @@ def patch_constant_string(ipa_path, user_id, original_key, new_key):
                     z.write(fp, os.path.relpath(fp, extract))
                     
         shutil.rmtree(extract, ignore_errors=True)
-        return out_ipa, f"✅ Đã đổi key `{original_key}` thành `{new_key}`.\n👉 Hãy cài file IPA này và nhập key `{new_key}`."
-        
+        return out_ipa, f"Đã đổi key `{old_key}` thành `{new_key}`."
     except Exception as e:
         shutil.rmtree(extract, ignore_errors=True)
-        return None, f"❌ Error: {e}"
+        return None, str(e)
+
+def module_crack_static(ipa_path, user_id):
+    extract = f"extract_{int(time.time())}"
+    os.makedirs(extract, exist_ok=True)
+    try:
+        with zipfile.ZipFile(ipa_path,"r") as z: z.extractall(extract)
+        payload = os.path.join(extract,"Payload")
+        apps = [d for d in os.listdir(payload) if d.endswith(".app")]
+        app_dir  = apps[0]
+        app_path = os.path.join(payload, app_dir)
+        bin_name = app_dir.replace(".app","")
+        bin_path = os.path.join(app_path, bin_name)
+
+        b = lief.parse(bin_path)
+        if b and b.has_encryption_info:
+            for cmd in b.commands:
+                if cmd.command == lief.MachO.LoadCommand.TYPE.ENCRYPTION_INFO_64:
+                    cmd.crypt_id = 0
+            b.write(bin_path)
+            log = "Đã xóa cờ FairPlay.\n"
+        else:
+            log = ""
+
+        b = lief.parse(bin_path)
+        sec = b.get_section("__text")
+        code = bytearray(sec.content)
+        cnt = 0
+        for i in range(len(code)-8):
+            if code[i:i+4] == b'\x00\x00\x80\x52' and code[i+4:i+8] == b'\xc0\x03\x5f\xd6':
+                code[i] = 0x20; cnt += 1
+        if cnt:
+            b.patch_address(sec.virtual_address, code)
+            b.write(bin_path)
+            log += f"Đã Patch {cnt} hàm return false -> true."
+        else:
+            log += "Không tìm thấy pattern static patch."
+
+        out_ipa = f"Static_{user_id}.ipa"
+        with zipfile.ZipFile(out_ipa, "w", zipfile.ZIP_DEFLATED) as z:
+            for root, _, files in os.walk(extract):
+                for fn in files:
+                    fp = os.path.join(root, fn)
+                    z.write(fp, os.path.relpath(fp, extract))
+                    
+        shutil.rmtree(extract, ignore_errors=True)
+        return out_ipa, log
+    except Exception as e:
+        shutil.rmtree(extract, ignore_errors=True)
+        return None, str(e)
+
+def module_inject_frida(ipa_path, user_id):
+    extract = f"extract_{int(time.time())}"
+    os.makedirs(extract, exist_ok=True)
+    try:
+        with zipfile.ZipFile(ipa_path,"r") as z: z.extractall(extract)
+        payload = os.path.join(extract,"Payload")
+        apps = [d for d in os.listdir(payload) if d.endswith(".app")]
+        app_dir  = apps[0]
+        app_path = os.path.join(payload, app_dir)
+        bin_name = app_dir.replace(".app","")
+        bin_path = os.path.join(app_path, bin_name)
+
+        if os.path.exists(FRIDA_GADGET):
+            fw_dir = os.path.join(app_path, "Frameworks")
+            os.makedirs(fw_dir, exist_ok=True)
+            shutil.copy(FRIDA_GADGET, os.path.join(fw_dir, FRIDA_GADGET))
+            
+            b = lief.parse(bin_path)
+            if b:
+                b.add_library("@executable_path/Frameworks/FridaGadget.dylib")
+                if b.has_encryption_info:
+                    for cmd in b.commands:
+                        if cmd.command == lief.MachO.LoadCommand.TYPE.ENCRYPTION_INFO_64:
+                            cmd.crypt_id = 0
+                b.write(bin_path)
+                log = "Đã nhúng Frida Gadget & xóa FairPlay."
+            else: log = "Lỗi parse Binary."
+
+            hook_js = """
+            if (ObjC.available) {
+                try {
+                    var UD = ObjC.classes.NSUserDefaults;
+                    Interceptor.attach(UD['- boolForKey:'].implementation, {
+                        onEnter: function(a){ this.k = new ObjC.Object(a[2]).toString().toLowerCase(); },
+                        onLeave: function(r){
+                            if (this.k.indexOf("vip")!==-1 || this.k.indexOf("premium")!==-1) r.replace(1);
+                        }
+                    });
+                } catch(e){}
+            }
+            """
+            with open(os.path.join(app_path, "hook.js"), "w") as f: f.write(hook_js)
+            log += "\nĐã tạo file hook.js."
+        else:
+            return None, "Không tìm thấy FridaGadget.dylib trên server."
+
+        out_ipa = f"Frida_{user_id}.ipa"
+        with zipfile.ZipFile(out_ipa, "w", zipfile.ZIP_DEFLATED) as z:
+            for root, _, files in os.walk(extract):
+                for fn in files:
+                    fp = os.path.join(root, fn)
+                    z.write(fp, os.path.relpath(fp, extract))
+                    
+        shutil.rmtree(extract, ignore_errors=True)
+        return out_ipa, log
+    except Exception as e:
+        shutil.rmtree(extract, ignore_errors=True)
+        return None, str(e)
 
 # ============================================================
 # [10] TELEGRAM HANDLERS
@@ -494,50 +534,72 @@ def patch_constant_string(ipa_path, user_id, original_key, new_key):
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     await message.reply(
-        "⚡ **THE ORIGIN V49 - ABSOLUTE INFINITY**\n\n"
-        "🔪 Send IPA to auto-inject Frida + Hook Script.\n"
-        "🔑 `/patch_key [key_goc] [key_moi]` — Đổi key offline (Reply file IPA).\n"
-        "🛠️ `/make_mod [name] [desc]` — AI writes Tweak & builds `.dylib` via GitHub.\n"
-        "🎭 `/mode [normal|coder|god|hacker]` — change persona.\n"
-        "🎨 `/imagine <prompt>` — draw image.\n"
-        "📦 `/pack [ipa|deb|zip] <prompt>` — generate files.\n"
-        "🔗 Send GitHub link — auto clone & fix.\n"
-        "🖼 Send image / 🎤 voice — process media.\n"
-        "🧹 `/clear` — wipe memory."
+        "⚡ **THE ORIGIN V51 - TACTICAL COMMANDER**\n\n"
+        "👉 **Gửi file IPA trước.** Bot sẽ đứng chờ lệnh.\n"
+        "🔪 `/get_strings` — Quét URL, Key, hàm VIP.\n"
+        "🔑 `/patch_key [cũ] [mới]` — Đổi key.\n"
+        "💥 `/crack_static` — Patch mã máy (return true).\n"
+        "💉 `/inject_frida` — Nhúng Frida Gadget + Hook UI.\n"
+        "🛠️ `/make_mod [name] [desc]` — Build Tweak qua GitHub.\n"
+        "🎭 `/mode [normal|coder|god|hacker]` — Đổi tính cách AI.\n"
+        "🎨 `/imagine <prompt>` — Vẽ ảnh.\n"
+        "📦 `/pack [ipa|deb|zip] <prompt>` — Tạo file.\n"
+        "🔗 Gửi link GitHub để sửa code."
     )
+
+@dp.message(Command("get_strings"))
+async def cmd_get_strings(message: types.Message):
+    path = USER_FILES.get(message.from_user.id)
+    if not path or not os.path.exists(path):
+        return await message.reply("👉 Hãy gửi file `.ipa` vào bot trước, sau đó gõ lệnh này.")
+    status = await message.reply("🔍 Đang quét strings...")
+    out, log = await asyncio.to_thread(module_get_strings, path)
+    if out and os.path.exists(out):
+        await status.edit_text(f"✅ {log}")
+        await bot.send_document(message.chat.id, FSInputFile(out), caption="📦 Strings Extract")
+        os.remove(out)
+    else: await status.edit_text(f"❌ Lỗi: {log}")
 
 @dp.message(Command("patch_key"))
 async def cmd_patch_key(message: types.Message):
-    # Cú pháp: /patch_key [key_goc] [key_moi] (kèm file IPA)
-    if not message.reply_to_message or not message.reply_to_message.document:
-        return await message.reply("👉 Hãy **Reply (Trả lời)** vào file IPA và gõ:\n`/patch_key [key_gốc] [key_mới]`\nVí dụ: `/patch_key aimipa_123 aaaa`")
-        
+    path = USER_FILES.get(message.from_user.id)
+    if not path or not os.path.exists(path):
+        return await message.reply("👉 Hãy gửi file `.ipa` vào bot trước, sau đó gõ lệnh này.")
     args = message.text.split(maxsplit=2)
-    if len(args) < 3:
-        return await message.reply("❌ Sai cú pháp. Dùng: `/patch_key [key_gốc] [key_mới]`")
-        
-    original_key = args[1]
-    new_key = args[2]
-    
-    doc = message.reply_to_message.document
-    if not doc.file_name.endswith(".ipa"):
-        return await message.reply("❌ File reply phải là file `.ipa`.")
-        
-    status = await message.reply("⏳ Đang tải file IPA...")
-    path = f"temp_{message.from_user.id}.ipa"
-    await bot.download_file((await bot.get_file(doc.file_id)).file_path, path)
-    
-    await status.edit_text(f"🔨 Đang tìm và thay thế key `{original_key}`...")
-    out_ipa, log = await asyncio.to_thread(patch_constant_string, path, message.from_user.id, original_key, new_key)
-    
-    if out_ipa and os.path.exists(out_ipa):
-        await status.edit_text(f"✅ **Thành Công!**\n\n{log}")
-        await bot.send_document(message.chat.id, FSInputFile(out_ipa), caption=f"📦 IPA đã Patch Key thành: {new_key}")
-        os.remove(out_ipa)
-    else:
-        await status.edit_text(f"❌ **Thất bại!**\n{log}")
-        
-    os.remove(path)
+    if len(args) < 3: return await message.reply("Cú pháp: `/patch_key [key_cũ] [key_mới]`")
+    status = await message.reply("🔨 Đang patch key...")
+    out, log = await asyncio.to_thread(module_patch_key, path, message.from_user.id, args[1], args[2])
+    if out and os.path.exists(out):
+        await status.edit_text(f"✅ {log}")
+        await bot.send_document(message.chat.id, FSInputFile(out), caption="📦 Key Patched IPA")
+        os.remove(out)
+    else: await status.edit_text(f"❌ Lỗi: {log}")
+
+@dp.message(Command("crack_static"))
+async def cmd_crack_static(message: types.Message):
+    path = USER_FILES.get(message.from_user.id)
+    if not path or not os.path.exists(path):
+        return await message.reply("👉 Hãy gửi file `.ipa` vào bot trước, sau đó gõ lệnh này.")
+    status = await message.reply("💥 Đang Patch tĩnh...")
+    out, log = await asyncio.to_thread(module_crack_static, path, message.from_user.id)
+    if out and os.path.exists(out):
+        await status.edit_text(f"✅ {log}")
+        await bot.send_document(message.chat.id, FSInputFile(out), caption="📦 Static Cracked IPA")
+        os.remove(out)
+    else: await status.edit_text(f"❌ Lỗi: {log}")
+
+@dp.message(Command("inject_frida"))
+async def cmd_inject_frida(message: types.Message):
+    path = USER_FILES.get(message.from_user.id)
+    if not path or not os.path.exists(path):
+        return await message.reply("👉 Hãy gửi file `.ipa` vào bot trước, sau đó gõ lệnh này.")
+    status = await message.reply("💉 Đang Inject Frida...")
+    out, log = await asyncio.to_thread(module_inject_frida, path, message.from_user.id)
+    if out and os.path.exists(out):
+        await status.edit_text(f"✅ {log}")
+        await bot.send_document(message.chat.id, FSInputFile(out), caption="📦 Frida Injected IPA")
+        os.remove(out)
+    else: await status.edit_text(f"❌ Lỗi: {log}")
 
 @dp.message(Command("mode"))
 async def cmd_mode(message: types.Message):
@@ -659,20 +721,24 @@ async def handle_document(message: types.Message):
     ext = os.path.splitext(doc.file_name)[1].lower()
 
     if ext == ".ipa":
-        status = await message.reply("⏳ [1/2] Downloading IPA...")
+        status = await message.reply("⏳ Đang tải file IPA lên server...")
         path = f"temp_{message.from_user.id}.ipa"
         await bot.download_file((await bot.get_file(doc.file_id)).file_path, path)
-        await status.edit_text("🧠 [2/2] Injecting Frida & Patching...")
-        out_ipa, log = await asyncio.to_thread(analyze_and_patch_ipa, path, message.from_user.id)
-        if out_ipa and os.path.exists(out_ipa):
-            await status.edit_text(f"✅ **DONE!**\n\n{log}\n\n👉 Use ESign to install.")
-            await bot.send_document(message.chat.id, FSInputFile(out_ipa), caption="📦 Modded IPA (Frida Injected)")
-            os.remove(out_ipa)
-        else:
-            await status.edit_text(f"❌ **Failed!**\n{log}")
-        os.remove(path)
+        
+        # LƯU FILE VÀO BỘ NHỚ TẠM, KHÔNG TỰ ĐỘNG CRACK
+        USER_FILES[message.from_user.id] = path
+        
+        await status.edit_text(
+            "✅ **Đã tải file IPA lên server!**\n\n"
+            "👉 Bây giờ mày muốn làm gì với file này? Hãy chọn lệnh ở Menu hoặc gõ tay:\n"
+            "🔪 `/get_strings` — Quét URL, Key, hàm bảo mật.\n"
+            "🔑 `/patch_key [cũ] [mới]` — Đổi key.\n"
+            "💥 `/crack_static` — Patch mã máy (return true).\n"
+            "💉 `/inject_frida` — Nhúng Frida Gadget để Hook UI."
+        )
         return
 
+    # XỬ LÝ CÁC FILE KHÁC (ZIP, PDF, CODE, V.V...)
     status = await message.reply("⏳ [1/3] downloading...")
     path = f"temp_{message.from_user.id}{ext}"
     await bot.download_file((await bot.get_file(doc.file_id)).file_path, path)
@@ -746,7 +812,23 @@ async def handle_text(message: types.Message):
 # [11] BOOT
 # ============================================================
 async def main():
-    print("[+] THE ORIGIN V49 - ABSOLUTE INFINITY — Booting...")
+    print("[+] THE ORIGIN V51 - TACTICAL COMMANDER — Booting...")
+    
+    # CÀI ĐẶT MENU LỆNH TELEGRAM
+    commands = [
+        BotCommand(command="start", description="🚀 Khởi động bot"),
+        BotCommand(command="get_strings", description="🔍 Quét strings (URL, Key)"),
+        BotCommand(command="patch_key", description="🔑 Đổi key offline"),
+        BotCommand(command="crack_static", description="💥 Patch mã máy (return true)"),
+        BotCommand(command="inject_frida", description="💉 Nhúng Frida Gadget"),
+        BotCommand(command="make_mod", description="🛠️ AI tạo Tweak & build qua Github"),
+        BotCommand(command="mode", description="🎭 Đổi tính cách AI"),
+        BotCommand(command="imagine", description="🎨 Vẽ ảnh"),
+        BotCommand(command="pack", description="📦 Tạo file ipa/deb/zip"),
+        BotCommand(command="clear", description="🧹 Xóa bộ nhớ chat")
+    ]
+    await bot.set_my_commands(commands)
+
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
 
