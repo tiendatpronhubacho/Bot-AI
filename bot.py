@@ -152,7 +152,7 @@ async def agentic_chat_stream(message: Message, user_id: int, user_text: str):
         provider = "Groq"
         url = "https://api.groq.com/openai/v1/chat/completions"
         api_key = GROQ_KEY
-        model = "llama-3.3-70b-versatile"
+        model = "openai/gpt-oss-120b"
     elif OPENROUTER_KEY:
         provider = "OpenRouter"
         url = "https://openrouter.ai/api/v1/chat/completions"
