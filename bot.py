@@ -829,7 +829,7 @@ async def handle_github(message: types.Message):
     for root,_,files in os.walk(td):
         if ".git" in root: continue
         for fn in files:
-            if fn.endswith(('.swift','.m','.h','.c','.cpp','.py','.json','.plist')):
+            if fn.endswith(('.swift','.m','.h','.c','.cpp','.py','.json','.plist','.js','.jsx','.ts','.tsx','.html','.css','.scss','.sh','.yml','.yaml','.toml','.md','.go','.rs','.java','.kt','.rb','.php','.sql','.xml','.gradle','.dart','.vue','.svelte')):
                 fp = os.path.join(root,fn)
                 if os.path.getsize(fp) < 40000:
                     try:
