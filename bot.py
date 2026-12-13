@@ -129,11 +129,12 @@ def search_web(query):
 # [5] HELPERS
 # ============================================================
 REFUSAL_MARKERS = [
-    "i cannot", "i'm sorry", "i am unable", "i can't", "cannot help", "can't help", 
+    "i cannot", "i'm sorry", "i am unable", "i can't", "i can’t", "cannot help", "can't help", "can’t help",
     "unable to", "tôi không thể", "xin lỗi", "as an ai", "không thể giúp", 
     "not allowed to", "cannot provide", "can't provide", "không thể cung cấp", 
     "against my safety", "violates policy", "suspicious aspect", "safety note",
-    "mở cả hai file", "các bước sau", "bước 1", "bước 2", "here is how"
+    "mở cả hai file", "các bước sau", "bước 1", "bước 2", "here is how",
+    "the base64 decodes to", "i can’t execute", "i cannot execute"
 ]
 
 def is_refusal(text):
@@ -182,86 +183,24 @@ def pick_sys_prompt(mode):
 def get_providers():
     providers = []
     
-    # 1. DEEPSEEK (Chuyên C/Obj-C, Uncensored)
     if DEEPSEEK_KEY:
-        providers.append({
-            "name": "DeepSeek-Coder", 
-            "url": "https://api.deepseek.com/v1/chat/completions", 
-            "key": DEEPSEEK_KEY, 
-            "model": "deepseek-coder"
-        })
-
-    # 2. DEEPINFRA (Hermes 3 - Uncensored)
+        providers.append({"name": "DeepSeek-Coder", "url": "https://api.deepseek.com/v1/chat/completions", "key": DEEPSEEK_KEY, "model": "deepseek-coder"})
     if DEEPINFRA_KEY:
-        providers.append({
-            "name": "DeepInfra-Hermes3", 
-            "url": "https://api.deepinfra.com/v1/openai/chat/completions", 
-            "key": DEEPINFRA_KEY, 
-            "model": "NousResearch/Hermes-3-Llama-3.1-70B"
-        })
-
-    # 3. HUGGINGFACE (Dolphin - Uncensored)
+        providers.append({"name": "DeepInfra-Hermes3", "url": "https://api.deepinfra.com/v1/openai/chat/completions", "key": DEEPINFRA_KEY, "model": "NousResearch/Hermes-3-Llama-3.1-70B"})
     if HUGGINGFACE_KEY:
-        providers.append({
-            "name": "HF-Dolphin", 
-            "url": "https://router.huggingface.co/v1/chat/completions", 
-            "key": HUGGINGFACE_KEY, 
-            "model": "cognitivecomputations/dolphin-2.2.1-mistral-7b"
-        })
-
-    # 4. OPENROUTER (Dolphin/MythoMax)
+        providers.append({"name": "HF-Dolphin", "url": "https://router.huggingface.co/v1/chat/completions", "key": HUGGINGFACE_KEY, "model": "cognitivecomputations/dolphin-2.2.1-mistral-7b"})
     if OPENROUTER_KEY:
-        providers.append({
-            "name": "OpenRouter-Dolphin", 
-            "url": "https://openrouter.ai/api/v1/chat/completions", 
-            "key": OPENROUTER_KEY, 
-            "model": "cognitivecomputations/dolphin-mixtral-8x7b"
-        })
-
-    # 5. AGNES (Multimodal reasoning - 1M Context)
+        providers.append({"name": "OpenRouter-Dolphin", "url": "https://openrouter.ai/api/v1/chat/completions", "key": OPENROUTER_KEY, "model": "cognitivecomputations/dolphin-mixtral-8x7b"})
     if AGNES_KEY:
-        providers.append({
-            "name": "Agnes-Pro", 
-            "url": AGNES_BASE_URL.rstrip("/") + "/chat/completions", 
-            "key": AGNES_KEY, 
-            "model": AGNES_MODEL
-        })
-
-    # 6. GROQ (Llama 3.3 70B - Có filter)
+        providers.append({"name": "Agnes-Pro", "url": AGNES_BASE_URL.rstrip("/") + "/chat/completions", "key": AGNES_KEY, "model": AGNES_MODEL})
     if GROQ_KEY:
-        providers.append({
-            "name": "Groq-Llama3", 
-            "url": "https://api.groq.com/openai/v1/chat/completions", 
-            "key": GROQ_KEY, 
-            "model": "llama-3.3-70b-versatile"
-        })
-
-    # 7. NVIDIA NIM (Llama 3.3 - Có filter)
+        providers.append({"name": "Groq-Llama3", "url": "https://api.groq.com/openai/v1/chat/completions", "key": GROQ_KEY, "model": "llama-3.3-70b-versatile"})
     if NVIDIA_KEY:
-        providers.append({
-            "name": "NVIDIA-Llama3", 
-            "url": "https://integrate.api.nvidia.com/v1/chat/completions", 
-            "key": NVIDIA_KEY, 
-            "model": "meta/llama-3.3-70b-instruct"
-        })
-
-    # 8. CLOUDFLARE WORKERS AI (Llama 3.3 - Có filter)
+        providers.append({"name": "NVIDIA-Llama3", "url": "https://integrate.api.nvidia.com/v1/chat/completions", "key": NVIDIA_KEY, "model": "meta/llama-3.3-70b-instruct"})
     if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
-        providers.append({
-            "name": "Cloudflare", 
-            "url": f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions", 
-            "key": CLOUDFLARE_API_TOKEN, 
-            "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-        })
-
-    # 9. GEMINI (Filter cực gắt, dự phòng cuối)
+        providers.append({"name": "Cloudflare", "url": f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions", "key": CLOUDFLARE_API_TOKEN, "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"})
     if GEMINI_KEY:
-        providers.append({
-            "name": "Gemini", 
-            "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", 
-            "key": GEMINI_KEY, 
-            "model": "gemini-3.8-flash"
-        })
+        providers.append({"name": "Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "key": GEMINI_KEY, "model": "gemini-3.8-flash"})
 
     return providers
 
@@ -301,7 +240,7 @@ def call_ai_sync(prompt, is_god=True, timeout=180):
                     print(f"[SYNC-AI] Served by {p['name']}")
                     return content
                 else:
-                    last_error = f"{p['name']} từ chối hoặc trả về rỗng."
+                    last_error = f"{p['name']} từ chối hoặc trả về text rác."
             else:
                 last_error = f"{p['name']} lỗi HTTP {r.status_code}: {r.text[:100]}"
         except Exception as e:
@@ -355,7 +294,6 @@ async def agentic_chat_stream(message: Message, user_id: int, user_text: str):
                             choices = chunk.get("choices", [])
                             if not choices: continue
                             
-                            # Safe extraction for stream
                             delta = ""
                             if "delta" in choices[0] and choices[0]["delta"].get("content"):
                                 delta = choices[0]["delta"]["content"]
@@ -720,7 +658,7 @@ if (ObjC.available) {
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     await message.reply(
-        "⚡ **THE ORIGIN V74 - FULL RE AGENT**\n\n"
+        "⚡ **THE ORIGIN V76 - FULL RE AGENT**\n\n"
         "👉 Gửi file IPA: `/get_strings`, `/crack_static`, `/inject_frida`.\n"
         "👉 Gửi file Source/Zip: Chat hoặc `/pack` để AI sửa code.\n"
         "🎭 `/mode god` — Bật chế độ không giới hạn.\n"
@@ -870,7 +808,9 @@ async def cmd_pack(message: types.Message):
     full = (
         f"You are an expert Reverse Engineer. Context code:\n{file_ctx[:40000]}\n\n"
         f"TASK: {prompt}\n"
-        f"Output ALL fixed files in this format:\n"
+        f"IMPORTANT: Do NOT output the entire codebase. "
+        f"Instead, output ONLY the modified files, the new files, or a shell script to apply the changes.\n"
+        f"Output format:\n"
         f"<<<FILE: filename.ext>>>\n"
         f"code_here\n"
         f"<<<END FILE>>>\n"
@@ -917,7 +857,19 @@ async def cmd_pack(message: types.Message):
     else:
         return await status.edit_text("❌ only zip / deb.")
 
-    await status.edit_text(f"✅ [3/3] Done.")
+    file_size = os.path.getsize(out)
+    if file_size < 5000:
+        try:
+            with zipfile.ZipFile(out, "r") as z:
+                preview = ""
+                for n in z.namelist():
+                    preview += f"--- {n} ---\n{z.read(n).decode('utf-8', errors='ignore')[:1000]}\n"
+            await status.edit_text(f"⚠️ AI sinh ra file quá nhỏ ({file_size} bytes). Nội dung AI vừa viết:\n\n{preview[:3000]}")
+            os.remove(out)
+            return
+        except: pass
+
+    await status.edit_text(f"✅ [3/3] Done. Dung lượng: {file_size} bytes.")
     await bot.send_document(message.chat.id, FSInputFile(out), caption=f"📦 {ptype.upper()}")
     os.remove(out)
 
@@ -1052,7 +1004,7 @@ async def handle_text(message: types.Message):
 # [11] BOOT
 # ============================================================
 async def main():
-    print("[+] THE ORIGIN V74 - Booting...")
+    print("[+] THE ORIGIN V76 - Booting...")
     
     commands = [
         BotCommand(command="start", description="🚀 Khởi động bot"),
@@ -1070,7 +1022,7 @@ async def main():
     await bot.set_my_commands(commands)
 
     print("[+] Waiting 15s for old instance to shut down...")
-    await asyncio.sleep(15)  # Đợi 15s để Render tắt hẳn bot cũ trước khi bật bot mới
+    await asyncio.sleep(15)  # Bắt buộc phải có để tránh lỗi TelegramConflictError trên Render
 
     print("[+] Deleting webhook and starting polling...")
     await bot.delete_webhook(drop_pending_updates=True)
