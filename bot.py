@@ -1374,7 +1374,7 @@ class AgenticCore:
         user_content = task if not ctx else f"{task}\n\n[KIẾN THỨC LIÊN QUAN]\n{ctx}"
         messages.append({"role": "user", "content": user_content})
 
-            seen, steps, transcript = {}, 0, []
+        seen, steps, transcript = {}, 0, []
             for steps in range(1, self.cfg.max_agent_steps + 1):
                 try:
                     reply = await self.llm.chat(messages)
