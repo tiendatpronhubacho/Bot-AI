@@ -27,6 +27,7 @@ import tempfile
 import time
 import traceback
 import uuid
+import html
 import zipfile
 import base64
 import gzip
@@ -2233,6 +2234,58 @@ async def cmd_test_api(m: Message):
             results.append(f"❌ {p['name']}: {str(e)[:50]}")
     await msg.edit_text("\n".join(results))
 
+# ============================================================
+# [MAIN HANDLER] - Nhận tin nhắn text và chạy Agent
+# ============================================================
+# Khởi tạo các thực thể toàn cục để handler dùng chung
+# (Nếu He đã khởi tạo ở đâu đó rồi thì bỏ qua mấy dòng này)
+GLOBAL_TOOLBOX = ToolBox(CFG)
+GLOBAL_KB = KnowledgeBase(CFG)
+GLOBAL_CORE = AgenticCore(CFG, GLOBAL_TOOLBOX, GLOBAL_KB)
+
+@dp.message(F.text & ~F.text.startswith("/"))
+async def handle_agent_chat(message: Message):
+    # 1. Tiêm message hiện tại vào ToolBox để tool send_file hoạt động
+    GLOBAL_TOOLBOX.current_message = message
+    
+    # 2. Tạo tin nhắn chờ
+    status_msg = await message.answer("⏳ <i>Đang phân tích và thực thi...</i>")
+    
+    # 3. Callback để in trạng thái từng bước (như ảnh He gửi)
+    async def on_event(ev):
+        if ev.get("type") == "tool":
+            tool_name = ev.get("name", "?")
+            # Chỉnh sửa tin nhắn chờ để hiện tool đang dùng
+            try:
+                await status_msg.edit_text(f"🛠️ <b>Đang dùng tool:</b> <code>{tool_name}</code>\n<i>(chờ xử lý...)</i>")
+            except TelegramBadRequest:
+                pass # Bỏ qua nếu tin nhắn không đổi hoặc bị lỗi rate limit
+
+    try:
+        # 4. Chạy Agent
+        result = await GLOBAL_CORE.run(message.text, on_event=on_event)
+        final_ans = result.get("final", "Không có kết quả.")
+        
+        # 5. Xóa tin nhắn trạng thái, gửi kết quả
+        await status_msg.delete()
+        
+        # Cắt bớt nếu quá dài Telegram không cho gửi (giới hạn 4096 ký tự)
+        if len(final_ans) > 4000:
+            # Có thể gửi dạng file text nếu quá dài
+            with open(CFG.workspace / "result.txt", "w", encoding="utf-8") as f:
+                f.write(final_ans)
+            doc = FSInputFile(str(CFG.workspace / "result.txt"))
+            await message.answer_document(doc, caption="Kết quả quá dài, gửi dạng file.")
+        else:
+            await message.answer(html.escape(final_ans), parse_mode="HTML")
+            
+    except Exception as e:
+        log.error(traceback.format_exc())
+        try:
+            await status_msg.edit_text(f"❌ <b>Lỗi Agent:</b> <code>{str(e)[:200]}</code>")
+        except Exception:
+            pass
+            
 async def main():
     print("[+] V89 ULTIMATE MERGED - Booting...")
     if not TELEGRAM_TOKEN:
