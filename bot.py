@@ -1075,7 +1075,7 @@ class LLMClient:
         last_err = ""
         for p in providers:
             payload = {"model": p["model"], "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
-                        headers = {
+            headers = {
                 "Authorization": f"Bearer {p['key']}", 
                 "Content-Type": "application/json",
                 "HTTP-Referer": "https://render.com", 
