@@ -1141,6 +1141,7 @@ class ToolBox:
     def __init__(self, cfg: Config, kb: Optional[KnowledgeBase] = None):
         self.cfg = cfg; self.kb = kb
         self.current_message = None
+        self.chat_id = None
         self.handlers: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "run_shell": self._run_shell, "list_files": self._list_files, "file_info": self._file_info,
             "search_symbol": self._search_symbol, "disassemble": self._disassemble, "read_bytes": self._read_bytes,
@@ -1316,21 +1317,19 @@ class ToolBox:
         if not api_key or not project_id: raise ToolError("Cần api_key và project_id")
         return await asyncio.to_thread(firestore_hijack, api_key, project_id, uid)
 
-    async def _send_file(self, args: Dict[str, Any]) -> str:
+        async def _send_file(self, args: Dict[str, Any]) -> str:
         path_str = str(args.get("path") or "").strip()
-        if not path_str: 
-            raise ToolError("Cần 'path' để gửi file")
+        if not path_str: raise ToolError("Cần 'path' để gửi file")
         
         p = safe_path(path_str, must_exist=True)
-        if not p.is_file(): 
-            raise ToolError(f"{p} không phải là file")
+        if not p.is_file(): raise ToolError(f"{p} không phải là file")
         
-        if not self.current_message:
-            raise ToolError("Không tìm thấy context Telegram để gửi (current_message bị None)")
+        if not self.chat_id:
+            raise ToolError("Không tìm thấy context Telegram để gửi (chat_id bị None)")
             
         try:
-            doc = FSInputFile(str(p), filename=p.name)
-            await self.current_message.answer_document(document=doc)
+            # Dùng bot.send_document thay vì message.answer_document
+            await bot.send_document(self.chat_id, FSIFile(str(p)))
             return f"Đã gửi file {p.name} ({human_bytes(p.stat().st_size)}) về Telegram thành công."
         except Exception as e:
             raise ToolError(f"Lỗi khi gửi file qua Telegram API: {str(e)}")
@@ -2168,7 +2167,7 @@ async def on_text_logic(message: Message, user_id: int, task: str):
 
     kb = KnowledgeBase(CFG)
     tb = ToolBox(CFG, kb)
-    tb.current_message = message
+    tb.chat_id = message.chat.id
     agent = AgenticCore(CFG, tb, kb)
 
     try:
