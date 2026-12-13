@@ -973,25 +973,25 @@ def mod_frida(ipa: str, uid: int):
 def get_providers():
     p = []
     
-    # 1. NVIDIA (DeepSeek V4.1 Flash)
+    # 1. NVIDIA (Dùng model Llama 3.1 70B mặc định, ổn định nhất)
     if NVIDIA_KEY: 
         p.append({
-            "name": "NVIDIA-DeepSeek", 
+            "name": "NVIDIA-Llama", 
             "url": "https://integrate.api.nvidia.com/v1/chat/completions", 
             "key": NVIDIA_KEY, 
-            "model": "deepseek-ai/deepseek-v4.1-flash"
+            "model": "meta/llama-3.1-70b-instruct"
         })
     
-    # 2. Gemini (Đã fix tên model chuẩn qua endpoint OpenAI)
+    # 2. Gemini (Dùng bản 2.0 Flash mới nhất)
     if GEMINI_KEY: 
         p.append({
             "name": "Gemini", 
             "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", 
             "key": GEMINI_KEY, 
-            "model": "gemini-1.5-flash"
+            "model": "gemini-2.0-flash"
         })
         
-    # 3. Cloudflare
+    # 3. Cloudflare (Đang ngon)
     if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN: 
         p.append({
             "name": "Cloudflare", 
@@ -1000,15 +1000,13 @@ def get_providers():
             "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
         })
     
-    # 4. Agnes
+    # 4. Agnes (Hardcode URL để không bị lỗi thiếu https)
     if AGNES_KEY: 
-        agnes_url = AGNES_BASE_URL if AGNES_BASE_URL else "https://apihub.agnes-ai.com/v1"
-        agnes_model = AGNES_MODEL if AGNES_MODEL else "agnes-2.5-flash"
         p.append({
             "name": "Agnes", 
-            "url": agnes_url.rstrip("/") + "/chat/completions", 
+            "url": "https://apihub.agnes-ai.com/v1/chat/completions", 
             "key": AGNES_KEY, 
-            "model": agnes_model
+            "model": "agnes-2.5-flash"
         })
     
     return p
