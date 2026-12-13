@@ -1374,15 +1374,23 @@ class AgenticCore:
         user_content = task if not ctx else f"{task}\n\n[KIẾN THỨC LIÊN QUAN]\n{ctx}"
         messages.append({"role": "user", "content": user_content})
 
-        seen, steps, transcript = {}, 0, []
-        for steps in range(1, self.cfg.max_agent_steps + 1):
-            try:             reply = await self.llm.chat(messages)
-            obj = extract_json_object(reply)
-            if obj is None:
-                # Nếu LLM trả text rác, bắt nó thử lại
-                messages.append({"role": "assistant", "content": reply})
-                messages.append({"role": "user", "content": "LỖI: Bạn phải trả về JSON hợp lệ theo đúng định dạng. Hãy thử lại."})
-                continue
+            seen, steps, transcript = {}, 0, []
+            for steps in range(1, self.cfg.max_agent_steps + 1):
+                try:
+                    reply = await self.llm.chat(messages)
+                except ToolError as e:
+                    await emit({"type": "final", "text": f"❌ {e}"})
+                    return {"final": str(e), "steps": steps}
+                except Exception as e:
+                    await emit({"type": "final", "text": f"❌ Lỗi LLM: {e}"})
+                    return {"final": str(e), "steps": steps}
+
+                obj = extract_json_object(reply)
+                if obj is None:
+                    # Nếu LLM trả text rác, bắt nó thử lại
+                    messages.append({"role": "assistant", "content": reply})
+                    messages.append({"role": "user", "content": "LỖI: Bạn phải trả về JSON hợp lệ theo đúng định dạng. Hãy thử lại."})
+                    continue
                 await emit({"type": "final", "text": reply.strip() or "Lỗi JSON"}); return {"final": reply.strip(), "steps": steps}
 
             thought = str(obj.get("thought") or "").strip()
