@@ -1139,8 +1139,9 @@ class ToolBox:
             "patch_bytes": self._patch_bytes, "assemble": self._assemble, "extract_keys": self._extract_keys,
             "unpack_ipa": self._unpack_ipa, "strings": self._strings, "r2_cmd": self._r2_cmd,
             "kb_search": self._kb_search, "firestore_hijack": self._firestore_hijack,
+            "send_file": self._send_file,
         }
-
+        
     def catalog(self) -> str: return json.dumps(TOOL_SPECS, ensure_ascii=False, indent=2)
 
     async def dispatch(self, name: str, args: Dict[str, Any]) -> str:
