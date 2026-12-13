@@ -1306,12 +1306,8 @@ class AgenticCore:
             tool, args = obj.get("tool"), obj.get("args") or {}
             if not tool:
                             tool, args = obj.get("tool"), obj.get("args") or {}
-            if not tool:
+                        if not tool:
                 await emit({"type": "final", "text": reply.strip()}); return {"final": reply.strip(), "steps": steps}
-
-            if tool == "patch_bytes" and any("patch_bytes" in k for k in seen):
-                note = "Đã patch xong một lần, tự động dừng."
-                await emit({"type": "final", "text": note}); return {"final": note, "steps": steps}
 
             sig = json.dumps({"tool": tool, "args": args}, ensure_ascii=False, sort_keys=True)
             seen[sig] = seen.get(sig, 0) + 1
@@ -1717,6 +1713,23 @@ async def cmd_start(m: Message):
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t, callback_data=k)] for k, t in MENU.items()])
     await m.reply("⚡ <b>V89 ULTIMATE AGENT</b>\nChọn chức năng hoặc chat trực tiếp để AI tự gọi tool:", reply_markup=kb)
 
+@dp.message(Command("download"))
+async def cmd_download(m: Message, command: CommandObject):
+    path = (command.args or "").strip()
+    if not path:
+        return await m.reply("Usage: `/download <đường dẫn file>`")
+    try:
+        from pathlib import Path
+        from aiogram.types import FSInputFile
+        p = Path(path)
+        if not p.is_absolute():
+            p = CFG.workspace / p
+        if not p.exists():
+            return await m.reply(f"❌ Không thấy file: {p}")
+        await m.answer_document(FSInputFile(p), caption=f"📦 {p.name}")
+    except Exception as e:
+        await m.reply(f"❌ Lỗi: {e}")
+        
 @dp.message(Command("cancel"))
 async def cmd_cancel(m: Message, state: FSMContext):
     await state.clear()
