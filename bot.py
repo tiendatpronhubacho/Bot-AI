@@ -1305,8 +1305,8 @@ class AgenticCore:
 
             tool, args = obj.get("tool"), obj.get("args") or {}
             if not tool:
-                            tool, args = obj.get("tool"), obj.get("args") or {}
-                        if not tool:
+                                        tool, args = obj.get("tool"), obj.get("args") or {}
+            if not tool:
                 await emit({"type": "final", "text": reply.strip()}); return {"final": reply.strip(), "steps": steps}
 
             sig = json.dumps({"tool": tool, "args": args}, ensure_ascii=False, sort_keys=True)
