@@ -2168,6 +2168,7 @@ async def on_text_logic(message: Message, user_id: int, task: str):
 
     kb = KnowledgeBase(CFG)
     tb = ToolBox(CFG, kb)
+    tb.current_message = message
     agent = AgenticCore(CFG, tb, kb)
 
     try:
