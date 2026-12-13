@@ -1386,7 +1386,7 @@ class AgenticCore:
                     return {"final": str(e), "steps": steps}
                     
             obj = extract_json_object(reply)
-                if obj is None:
+            if obj is None:
                     # Nếu LLM trả text rác, bắt nó thử lại
                     messages.append({"role": "assistant", "content": reply})
                     messages.append({"role": "user", "content": "LỖI: Bạn phải trả về JSON hợp lệ theo đúng định dạng. Hãy thử lại."})
