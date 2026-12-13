@@ -972,18 +972,42 @@ def mod_frida(ipa: str, uid: int):
 # ============================================================
 def get_providers():
     p = []
-    if DEEPSEEK_FLASH_KEY:
-        p.append({"name": "DeepSeek-Flash-4.1", "url": os.getenv("DEEPSEEK_FLASH_URL", "https://api.deepseek.com/v1/chat/completions"), "key": DEEPSEEK_FLASH_KEY, "model": os.getenv("DEEPSEEK_FLASH_MODEL", "deepseek-flash-4.1")})
-    if DEEPSEEK_KEY: p.append({"name": "DeepSeek", "url": "https://api.deepseek.com/v1/chat/completions", "key": DEEPSEEK_KEY, "model": "deepseek-chat"})
-    if DEEPINFRA_KEY: p.append({"name": "DeepInfra", "url": "https://api.deepinfra.com/v1/openai/chat/completions", "key": DEEPINFRA_KEY, "model": "NousResearch/Hermes-3-Llama-3.1-70B"})
-    if HUGGINGFACE_KEY: p.append({"name": "HF-Dolphin", "url": "https://router.huggingface.co/v1/chat/completions", "key": HUGGINGFACE_KEY, "model": "cognitivecomputations/dolphin-2.2.1-mistral-7b"})
-    if OPENROUTER_KEY: p.append({"name": "OR-Dolphin", "url": "https://openrouter.ai/api/v1/chat/completions", "key": OPENROUTER_KEY, "model": "cognitivecomputations/dolphin-mixtral-8x7b"})
-    if AGNES_KEY: p.append({"name": "Agnes", "url": AGNES_BASE_URL.rstrip("/") + "/chat/completions", "key": AGNES_KEY, "model": AGNES_MODEL})
-    if GROQ_KEY: p.append({"name": "Groq", "url": "https://api.groq.com/openai/v1/chat/completions", "key": GROQ_KEY, "model": "llama-3.3-70b-versatile"})
-    if NVIDIA_KEY: p.append({"name": "NVIDIA", "url": "https://integrate.api.nvidia.com/v1/chat/completions", "key": NVIDIA_KEY, "model": "meta/llama-3.3-70b-instruct"})
-    if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN: p.append({"name": "Cloudflare", "url": f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions", "key": CLOUDFLARE_API_TOKEN, "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"})
-    if GEMINI_KEY: p.append({"name": "Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "key": GEMINI_KEY, "model": "gemini-3.8-flash"})
-    if LLM_API_KEY: p.append({"name": "OpenAI", "url": LLM_BASE_URL.rstrip("/") + "/chat/completions", "key": LLM_API_KEY, "model": LLM_MODEL})
+    # 1. Agnes (Ưu tiên số 1)
+    if AGNES_KEY: 
+        p.append({"name": "Agnes", "url": AGNES_BASE_URL.rstrip("/") + "/chat/completions", "key": AGNES_KEY, "model": AGNES_MODEL})
+    
+    # 2. NVIDIA
+    if NVIDIA_KEY: 
+        p.append({"name": "NVIDIA", "url": "https://integrate.api.nvidia.com/v1/chat/completions", "key": NVIDIA_KEY, "model": "meta/llama-3.3-70b-instruct"})
+    
+    # 3. Cloudflare
+    if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN: 
+        p.append({"name": "Cloudflare", "url": f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions", "key": CLOUDFLARE_API_TOKEN, "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"})
+    
+    # 4. DeepInfra
+    if DEEPINFRA_KEY: 
+        p.append({"name": "DeepInfra", "url": "https://api.deepinfra.com/v1/openai/chat/completions", "key": DEEPINFRA_KEY, "model": "NousResearch/Hermes-3-Llama-3.1-70B"})
+    
+    # 5. HuggingFace
+    if HUGGINGFACE_KEY: 
+        p.append({"name": "HF-Dolphin", "url": "https://router.huggingface.co/v1/chat/completions", "key": HUGGINGFACE_KEY, "model": "cognitivecomputations/dolphin-2.2.1-mistral-7b"})
+    
+    # 6. OpenRouter
+    if OPENROUTER_KEY: 
+        p.append({"name": "OR-Dolphin", "url": "https://openrouter.ai/api/v1/chat/completions", "key": OPENROUTER_KEY, "model": "cognitivecomputations/dolphin-mixtral-8x7b"})
+    
+    # 7. Gemini
+    if GEMINI_KEY: 
+        p.append({"name": "Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "key": GEMINI_KEY, "model": "gemini-3.8-flash"})
+
+    # 8. Groq (dự phòng cuối)
+    if GROQ_KEY: 
+        p.append({"name": "Groq-Llama33", "url": "https://api.groq.com/openai/v1/chat/completions", "key": GROQ_KEY, "model": "llama-3.3-70b-versatile"})
+        p.append({"name": "Groq-Llama31-8b", "url": "https://api.groq.com/openai/v1/chat/completions", "key": GROQ_KEY, "model": "llama-3.1-8b-instant"})
+    
+    # 9. DeepSeek (Hết tiền nên ẩn đi)
+    # if DEEPSEEK_KEY: p.append({"name": "DeepSeek", "url": "https://api.deepseek.com/v1/chat/completions", "key": DEEPSEEK_KEY, "model": "deepseek-coder"})
+    
     return p
 
 def _extract_content(data: dict) -> str | None:
