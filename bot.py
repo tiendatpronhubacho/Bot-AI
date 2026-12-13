@@ -191,12 +191,20 @@ def safe_path(raw: str, must_exist: bool = True) -> Path:
     return p
 
 def parse_int(value: Any) -> int:
+    if value is None: return 0
     if isinstance(value, int): return value
     s = str(value).strip().lower().replace("_", "")
-    if s.startswith("0x"): return int(s, 16)
-    if s.startswith("0b"): return int(s, 2)
+    if not s: return 0
+    if s.startswith("0x"):
+        try: return int(s, 16)
+        except ValueError: return 0
+    if s.startswith("0b"):
+        try: return int(s, 2)
+        except ValueError: return 0
     try: return int(s, 10)
-    except ValueError: return int(s, 16)
+    except ValueError:
+        try: return int(s, 16)
+        except ValueError: return 0
 
 def hexdump(data: bytes, base: int = 0, width: int = 16) -> str:
     lines = []
