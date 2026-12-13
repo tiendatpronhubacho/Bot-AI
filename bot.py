@@ -1187,6 +1187,18 @@ class ToolBox:
         if errtext.strip(): result += f"\n[stderr]\n{errtext}"
         return truncate(result, self.cfg.max_tool_output)
 
+    async def _zip_ipa(self, args: Dict[str, Any]) -> str:
+        folder = safe_path(str(args.get("folder_path") or ""))
+        out = safe_path(str(args.get("out_path") or "cracked.ipa"), must_exist=False)
+        # Nén thư mục chứa Payload
+        import subprocess
+        cmd = f"cd {folder} && zip -qr {out} Payload"
+        proc = await asyncio.create_subprocess_shell(cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        await proc.communicate()
+        if out.exists():
+            return f"Đã nén thành công: {out}"
+        raise ToolError("Nén thất bại")
+
     async def _list_files(self, args: Dict[str, Any]) -> str:
         raw = str(args.get("path") or ".")
         p = safe_path(raw, must_exist=True)
@@ -1219,9 +1231,12 @@ class ToolBox:
             rows.append(f"{s.name} | {s.value:#x} | {off_s} | {kind}")
         return "\n".join(rows)
 
-    def _resolve_offset(self, b: Any, offset: Any, vaddr: bool = True) -> int:
+        def _resolve_offset(self, b: Any, offset: Any, vaddr: bool = True) -> int:
         val = parse_int(offset)
         if vaddr:
+            # Nếu LLM ngu học truyền vaddr=0, chặn nó lại
+            if val == 0: 
+                raise ToolError("Lỗi: Bạn đang truyền offset=0. Hãy truyền vaddr thực tế (ví dụ: 0x1000ad3b4).")
             try: return b.offset_of(val)
             except Exception:
                 if val < len(getattr(b, "data", b"")): return val
