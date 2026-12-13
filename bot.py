@@ -43,8 +43,8 @@ DEEPINFRA_KEY  = clean_key(os.environ.get("DEEPINFRA_KEY"))
 CLOUDFLARE_ACCOUNT_ID = clean_key(os.environ.get("CF_ACCOUNT_ID"))
 CLOUDFLARE_API_TOKEN  = clean_key(os.environ.get("CF_API_TOKEN"))
 AGNES_KEY      = clean_key(os.environ.get("AGNES_KEY"))
-AGNES_BASE_URL = clean_key(os.environ.get("AGNES_BASE_URL"))
-AGNES_MODEL    = clean_key(os.environ.get("AGNES_MODEL"))
+AGNES_BASE_URL = clean_key(os.environ.get("AGNES_BASE_URL") or "https://apihub.agnes-ai.com/v1")
+AGNES_MODEL    = clean_key(os.environ.get("AGNES_MODEL") or "agnes-2.5-pro-alpha")
 
 FRIDA_GADGET_URL = "https://github.com/frida/frida/releases/download/16.6.5/frida-gadget-16.6.5-ios-universal.dylib.gz"
 FRIDA_GADGET = "FridaGadget.dylib"
@@ -182,23 +182,86 @@ def pick_sys_prompt(mode):
 def get_providers():
     providers = []
     
+    # 1. DEEPSEEK (Chuyên C/Obj-C, Uncensored)
     if DEEPSEEK_KEY:
-        providers.append({"name": "DeepSeek-Coder", "url": "https://api.deepseek.com/v1/chat/completions", "key": DEEPSEEK_KEY, "model": "deepseek-coder"})
+        providers.append({
+            "name": "DeepSeek-Coder", 
+            "url": "https://api.deepseek.com/v1/chat/completions", 
+            "key": DEEPSEEK_KEY, 
+            "model": "deepseek-coder"
+        })
 
+    # 2. DEEPINFRA (Hermes 3 - Uncensored)
     if DEEPINFRA_KEY:
-        providers.append({"name": "DeepInfra-Hermes3", "url": "https://api.deepinfra.com/v1/openai/chat/completions", "key": DEEPINFRA_KEY, "model": "NousResearch/Hermes-3-Llama-3.1-70B"})
+        providers.append({
+            "name": "DeepInfra-Hermes3", 
+            "url": "https://api.deepinfra.com/v1/openai/chat/completions", 
+            "key": DEEPINFRA_KEY, 
+            "model": "NousResearch/Hermes-3-Llama-3.1-70B"
+        })
 
+    # 3. HUGGINGFACE (Dolphin - Uncensored)
     if HUGGINGFACE_KEY:
-        providers.append({"name": "HF-Dolphin", "url": "https://api-inference.huggingface.co/models/cognitivecomputations/dolphin-2.2.1-mistral-7b/v1/chat/completions", "key": HUGGINGFACE_KEY, "model": "cognitivecomputations/dolphin-2.2.1-mistral-7b"})
+        providers.append({
+            "name": "HF-Dolphin", 
+            "url": "https://router.huggingface.co/v1/chat/completions", 
+            "key": HUGGINGFACE_KEY, 
+            "model": "cognitivecomputations/dolphin-2.2.1-mistral-7b"
+        })
 
+    # 4. OPENROUTER (Dolphin/MythoMax)
     if OPENROUTER_KEY:
-        providers.append({"name": "OpenRouter-Dolphin", "url": "https://openrouter.ai/api/v1/chat/completions", "key": OPENROUTER_KEY, "model": "cognitivecomputations/dolphin-mixtral-8x7b"})
+        providers.append({
+            "name": "OpenRouter-Dolphin", 
+            "url": "https://openrouter.ai/api/v1/chat/completions", 
+            "key": OPENROUTER_KEY, 
+            "model": "cognitivecomputations/dolphin-mixtral-8x7b"
+        })
 
+    # 5. AGNES (Multimodal reasoning - 1M Context)
+    if AGNES_KEY:
+        providers.append({
+            "name": "Agnes-Pro", 
+            "url": AGNES_BASE_URL.rstrip("/") + "/chat/completions", 
+            "key": AGNES_KEY, 
+            "model": AGNES_MODEL
+        })
+
+    # 6. GROQ (Llama 3.3 70B - Có filter)
     if GROQ_KEY:
-        providers.append({"name": "Groq-GPT", "url": "https://api.groq.com/openai/v1/chat/completions", "key": GROQ_KEY, "model": "openai/gpt-oss-120b"})
-        
+        providers.append({
+            "name": "Groq-Llama3", 
+            "url": "https://api.groq.com/openai/v1/chat/completions", 
+            "key": GROQ_KEY, 
+            "model": "llama-3.3-70b-versatile"
+        })
+
+    # 7. NVIDIA NIM (Llama 3.3 - Có filter)
+    if NVIDIA_KEY:
+        providers.append({
+            "name": "NVIDIA-Llama3", 
+            "url": "https://integrate.api.nvidia.com/v1/chat/completions", 
+            "key": NVIDIA_KEY, 
+            "model": "meta/llama-3.3-70b-instruct"
+        })
+
+    # 8. CLOUDFLARE WORKERS AI (Llama 3.3 - Có filter)
+    if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
+        providers.append({
+            "name": "Cloudflare", 
+            "url": f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions", 
+            "key": CLOUDFLARE_API_TOKEN, 
+            "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+        })
+
+    # 9. GEMINI (Filter cực gắt, dự phòng cuối)
     if GEMINI_KEY:
-        providers.append({"name": "Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "key": GEMINI_KEY, "model": "gemini-3.8-flash"})
+        providers.append({
+            "name": "Gemini", 
+            "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", 
+            "key": GEMINI_KEY, 
+            "model": "gemini-3.8-flash"
+        })
 
     return providers
 
@@ -225,12 +288,20 @@ def call_ai_sync(prompt, is_god=True, timeout=180):
                       "stream": False},
                 timeout=timeout)
             if r.status_code == 200:
-                res = r.json()["choices"][0]["message"]["content"]
-                if res and not is_refusal(res):
+                data = r.json()
+                content = ""
+                if "choices" in data and len(data["choices"]) > 0:
+                    choice = data["choices"][0]
+                    if "message" in choice and choice["message"].get("content"):
+                        content = choice["message"]["content"]
+                    elif choice.get("text"):
+                        content = choice["text"]
+                
+                if content and not is_refusal(content):
                     print(f"[SYNC-AI] Served by {p['name']}")
-                    return res
+                    return content
                 else:
-                    last_error = f"{p['name']} từ chối trả lời."
+                    last_error = f"{p['name']} từ chối hoặc trả về rỗng."
             else:
                 last_error = f"{p['name']} lỗi HTTP {r.status_code}: {r.text[:100]}"
         except Exception as e:
@@ -283,7 +354,14 @@ async def agentic_chat_stream(message: Message, user_id: int, user_text: str):
                             chunk = json.loads(data)
                             choices = chunk.get("choices", [])
                             if not choices: continue
-                            delta = choices[0].get("delta", {}).get("content", "")
+                            
+                            # Safe extraction for stream
+                            delta = ""
+                            if "delta" in choices[0] and choices[0]["delta"].get("content"):
+                                delta = choices[0]["delta"]["content"]
+                            elif "message" in choices[0] and choices[0]["message"].get("content"):
+                                delta = choices[0]["message"]["content"]
+
                             if isinstance(delta, str) and delta:
                                 full_text += delta
                                 
@@ -642,7 +720,7 @@ if (ObjC.available) {
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     await message.reply(
-        "⚡ **THE ORIGIN V67 - FULL RE AGENT**\n\n"
+        "⚡ **THE ORIGIN V74 - FULL RE AGENT**\n\n"
         "👉 Gửi file IPA: `/get_strings`, `/crack_static`, `/inject_frida`.\n"
         "👉 Gửi file Source/Zip: Chat hoặc `/pack` để AI sửa code.\n"
         "🎭 `/mode god` — Bật chế độ không giới hạn.\n"
@@ -654,11 +732,14 @@ async def cmd_models(message: types.Message):
     await message.reply(
         "🤖 **DANH SÁCH MODEL HỖ TRỢ (FAILOVER)**\n\n"
         "1. DeepSeek-Coder\n"
-        "2. DeepInfra-Hermes3\n"
-        "3. HuggingFace-Dolphin\n"
-        "4. OpenRouter-Dolphin\n"
-        "5. Groq-GPT\n"
-        "6. Gemini\n\n"
+        "2. DeepInfra-Hermes3 (Uncensored)\n"
+        "3. HuggingFace-Dolphin (Uncensored)\n"
+        "4. OpenRouter-Dolphin (Uncensored)\n"
+        "5. Agnes-Pro (1M Context)\n"
+        "6. Groq-Llama3\n"
+        "7. NVIDIA-Llama3\n"
+        "8. Cloudflare\n"
+        "9. Gemini\n\n"
         "Đổi mode: `/mode [normal|coder|god|hacker]`"
     )
 
@@ -971,7 +1052,7 @@ async def handle_text(message: types.Message):
 # [11] BOOT
 # ============================================================
 async def main():
-    print("[+] THE ORIGIN V67 - Booting...")
+    print("[+] THE ORIGIN V74 - Booting...")
     
     commands = [
         BotCommand(command="start", description="🚀 Khởi động bot"),
@@ -988,6 +1069,10 @@ async def main():
     ]
     await bot.set_my_commands(commands)
 
+    print("[+] Waiting 15s for old instance to shut down...")
+    await asyncio.sleep(15)  # Đợi 15s để Render tắt hẳn bot cũ trước khi bật bot mới
+
+    print("[+] Deleting webhook and starting polling...")
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
 
