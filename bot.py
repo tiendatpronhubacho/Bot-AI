@@ -1132,6 +1132,7 @@ TOOL_SPECS: List[Dict[str, Any]] = [
 class ToolBox:
     def __init__(self, cfg: Config, kb: Optional[KnowledgeBase] = None):
         self.cfg = cfg; self.kb = kb
+        self.current_message = None
         self.handlers: Dict[str, Callable[[Dict[str, Any]], Any]] = {
             "run_shell": self._run_shell, "list_files": self._list_files, "file_info": self._file_info,
             "search_symbol": self._search_symbol, "disassemble": self._disassemble, "read_bytes": self._read_bytes,
