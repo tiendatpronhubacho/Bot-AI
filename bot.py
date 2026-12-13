@@ -116,6 +116,9 @@ AGNES_MODEL    = clean_key(os.getenv("AGNES_MODEL") or "agnes-2.5-pro-alpha")
 LLM_BASE_URL   = clean_key(os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1")
 LLM_API_KEY    = clean_key(os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY"))
 LLM_MODEL      = clean_key(os.getenv("LLM_MODEL") or "gpt-4o-mini")
+GROQ_KEY = clean_key(os.getenv("GROQ_API_KEY"))
+GROQ_BASE_URL = clean_key(os.getenv("GROQ_BASE_URL") or "https://api.groq.com/openai/v1")
+GROQ_MODEL = clean_key(os.getenv("GROQ_MODEL") or "qwen-2.5-coder-32b")
 
 ALLOWED_USERS_STR = clean_key(os.getenv("ALLOWED_USERS")) or ""
 ALLOWED_USERS = {int(uid.strip()) for uid in ALLOWED_USERS_STR.split(",") if uid.strip().isdigit()}
