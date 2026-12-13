@@ -1219,20 +1219,30 @@ class ToolBox:
             rows.append(f"{s.name} | {s.value:#x} | {off_s} | {kind}")
         return "\n".join(rows)
 
-            def _resolve_offset(self, b: Any, offset: Any, vaddr: bool = True) -> int:
+                def _resolve_offset(self, b: Any, offset: Any, vaddr: bool = True) -> int:
         if offset is None:
             raise ToolError("Lỗi: Bạn chưa truyền tham số 'offset' vào tool.")
         
         val = parse_int(offset)
-        
+        if val < 0:
+            raise ToolError(f"Offset không được là số âm: {val}")
+
         if vaddr:
-            # Nếu LLM ngu học truyền vaddr=0, chặn nó lại
             if val == 0: 
-                raise ToolError("Lỗi: Bạn đang truyền offset=0. Hãy truyền vaddr thực tế (ví dụ: 0x1000ad3b4) chứ không được truyền 0.")
-            try: return b.offset_of(val)
+                raise ToolError("Lỗi: Bạn đang truyền offset=0. Hãy truyền vaddr thực tế (ví dụ: 0x1000ad3b4).")
+            
+            # Thử map từ vaddr sang file offset
+            try: 
+                return b.offset_of(val)
             except Exception:
-                if val < len(getattr(b, "data", b"")): return val
-                raise ToolError(f"không map được vaddr {val:#x}")
+                # Nếu map thất bại, thử xem val đó có phải là file offset không (nằm trong file)
+                if val < len(getattr(b, "data", b"")): 
+                    return val
+                
+                # Nếu vẫn thất bại, in ra danh sách segment để debug
+                segs = [f"{s.name}({s.vmaddr:#x}-{s.vmaddr+s.filesize:#x})" for s in getattr(b, "segments", [])]
+                seg_info = ", ".join(segs) if segs else "Không có segment"
+                raise ToolError(f"Không map được vaddr {val:#x}. Địa chỉ này không thuộc segment nào trong file. Các segment hiện có: {seg_info}")
         return val
 
     async def _disassemble(self, args: Dict[str, Any]) -> str:
