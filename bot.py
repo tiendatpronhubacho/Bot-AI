@@ -1324,7 +1324,7 @@ class ToolBox:
         if not api_key or not project_id: raise ToolError("Cần api_key và project_id")
         return await asyncio.to_thread(firestore_hijack, api_key, project_id, uid)
 
-        async def _send_file(self, args: Dict[str, Any]) -> str:
+    async def _send_file(self, args: Dict[str, Any]) -> str:
         path_str = str(args.get("path") or "").strip()
         if not path_str: raise ToolError("Cần 'path' để gửi file")
         
