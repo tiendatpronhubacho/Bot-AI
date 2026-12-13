@@ -1051,11 +1051,12 @@ class LLMClient:
                     elif "candidates" in data: return data["candidates"][0]["content"]["parts"][0]["text"]
                     last_err = f"{p['name']} missing choices"
                 else:
-                    last_err = f"{p['name']} HTTP {resp.status_code}"
-                    log.warning(f"[{p['name']}] {resp.status_code}: {resp.text[:300]}")
+                    last_err = f"{p['name']} HTTP {resp.status_code} - {resp.text[:100]}"
+                    log.warning(last_err)
             except Exception as exc:
                 last_err = f"{p['name']} err: {exc}"
-        raise ToolError(f"Tất cả LLM thất bại. Lỗi cuối: {last_err}")
+                log.warning(last_err)
+        raise ToolError(f"Tất cả API đều thất bại. Lỗi cuối: {last_err}")
 
 # ============================================================
 # [12] AGENTIC CORE
