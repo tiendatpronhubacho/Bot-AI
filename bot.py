@@ -1305,11 +1305,16 @@ class AgenticCore:
 
             tool, args = obj.get("tool"), obj.get("args") or {}
             if not tool:
+                            tool, args = obj.get("tool"), obj.get("args") or {}
+            if not tool:
                 await emit({"type": "final", "text": reply.strip()}); return {"final": reply.strip(), "steps": steps}
 
-                        if tool == "patch_bytes" and any("patch_bytes" in k for k in seen):
-                note = "Đã patch xong một lần, tự động dừng để tránh phá file."
+            if tool == "patch_bytes" and any("patch_bytes" in k for k in seen):
+                note = "Đã patch xong một lần, tự động dừng."
                 await emit({"type": "final", "text": note}); return {"final": note, "steps": steps}
+
+            sig = json.dumps({"tool": tool, "args": args}, ensure_ascii=False, sort_keys=True)
+            seen[sig] = seen.get(sig, 0) + 1
             if seen[sig] > 2:
                 note = f"Lặp lại tool {tool} 3 lần — dừng."
                 await emit({"type": "final", "text": note}); return {"final": note, "steps": steps}
