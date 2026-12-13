@@ -114,7 +114,8 @@ class UserLockMiddleware(BaseMiddleware):
                 return await handler(event, data)
         return await handler(event, data)
 
-dp.message.middleware(WhitelistMiddleware())
+# Whitelist chạy ngoài cùng (outer), UserLock chạy trong (inner)
+dp.message.outer_middleware(WhitelistMiddleware())
 dp.message.middleware(UserLockMiddleware())
 
 try:
@@ -169,7 +170,7 @@ def set_mode(user_id, mode):
 init_db()
 
 # ============================================================
-# [4] HELPERS
+# [4] HELPERS & FILE CLEANUP
 # ============================================================
 def download_frida():
     if not os.path.exists(FRIDA_GADGET):
@@ -207,6 +208,12 @@ async def send_file_smart(message: Message, path: str):
             await message.answer_document(FSInputFile(part))
             os.remove(part)
             i += 1
+
+def cleanup_user_file(user_id):
+    p = USER_FILES.pop(user_id, None)
+    if p and os.path.exists(p):
+        try: os.remove(p)
+        except: pass
 
 def don_rac():
     while True:
@@ -339,7 +346,9 @@ def _rezip(e, out):
             for f in fs: z.write(os.path.join(r, f), os.path.relpath(os.path.join(r, f), e))
 
 def extract_api_endpoints(ipa):
-    e, ap, _, bp = _extract_ipa(ipa)
+    try:
+        e, ap, _, bp = _extract_ipa(ipa)
+    except Exception as ex: return None, f"Bad IPA: {str(ex)[:100]}"
     if not bp: shutil.rmtree(e, ignore_errors=True); return None, "No Payload."
     try:
         with open(bp, "rb") as f: data = f.read()
@@ -375,7 +384,9 @@ def fuzz_api_server(target_url, param_name="license_key"):
     return "\n\n".join(results)
 
 def mod_strings(ipa):
-    e, ap, _, bp = _extract_ipa(ipa)
+    try:
+        e, ap, _, bp = _extract_ipa(ipa)
+    except Exception as ex: return None, f"Bad IPA: {str(ex)[:100]}"
     if not bp: shutil.rmtree(e, ignore_errors=True); return None, "No Payload."
     try:
         with open(bp, "rb") as f: data = f.read()
@@ -396,7 +407,9 @@ def mod_strings(ipa):
     finally: shutil.rmtree(e, ignore_errors=True)
 
 def mod_patch(ipa, uid, old, new):
-    e, _, _, bp = _extract_ipa(ipa)
+    try:
+        e, _, _, bp = _extract_ipa(ipa)
+    except Exception as ex: return None, f"Bad IPA: {str(ex)[:100]}"
     if not bp: shutil.rmtree(e, ignore_errors=True); return None, "No Payload."
     try:
         ob, nb = old.encode(), new.encode()
@@ -412,7 +425,9 @@ def mod_patch(ipa, uid, old, new):
     finally: shutil.rmtree(e, ignore_errors=True)
 
 def mod_crack(ipa, uid):
-    e, _, _, bp = _extract_ipa(ipa)
+    try:
+        e, _, _, bp = _extract_ipa(ipa)
+    except Exception as ex: return None, f"Bad IPA: {str(ex)[:100]}"
     if not bp: shutil.rmtree(e, ignore_errors=True); return None, "No Payload."
     try:
         log = ""
@@ -432,7 +447,9 @@ def mod_crack(ipa, uid):
     finally: shutil.rmtree(e, ignore_errors=True)
 
 def mod_frida(ipa, uid):
-    e, ap, _, bp = _extract_ipa(ipa)
+    try:
+        e, ap, _, bp = _extract_ipa(ipa)
+    except Exception as ex: return None, f"Bad IPA: {str(ex)[:100]}"
     if not bp: shutil.rmtree(e, ignore_errors=True); return None, "No Payload."
     try:
         fw = os.path.join(ap, "Frameworks"); os.makedirs(fw, exist_ok=True)
@@ -556,11 +573,12 @@ def _vision(image_bytes, mime, prompt):
     try:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview:generateContent?key={GEMINI_KEY}"
         payload = {"contents":[{"parts":[{"text":prompt},{"inline_data":{"mime_type":mime,"data":b64}}]}]}
-        r = requests.post(url, json=payload, timeout=60)
+        r = requests.post(url, json=payload, timeout=90)
         if r.status_code == 200: 
             return r.json()["candidates"][0]["content"]["parts"][0]["text"]
-    except: pass
-    return "⚠️ Vision failed."
+        return f"⚠️ Vision HTTP {r.status_code}: {r.text[:200]}"
+    except Exception as e:
+        return f"⚠️ Vision err: {str(e)[:100]}"
 
 def _transcribe(audio_bytes):
     if not GROQ_KEY: return "GROQ_API_KEY required."
@@ -708,6 +726,11 @@ async def cmd_start(m: Message):
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t, callback_data=k)] for k, t in MENU.items()])
     await m.reply("⚡ **V89 BYPASS ULTIMATE**\nChọn chức năng:", reply_markup=kb)
 
+@dp.message(Command("cancel"))
+async def cmd_cancel(m: Message, state: FSMContext):
+    await state.clear()
+    await m.reply("🛑 Đã hủy trạng thái hiện tại.")
+
 @dp.callback_query()
 async def on_btn(c: CallbackQuery, state: FSMContext):
     await c.answer()
@@ -717,7 +740,7 @@ async def on_btn(c: CallbackQuery, state: FSMContext):
         "patch": "Gửi `.ipa` rồi gõ `/patch_key`.",
         "frida": "Gửi `.ipa` rồi gõ `/inject_frida`.",
         "pack": "Gửi `.zip` rồi gõ `/pack <yêu cầu>`.",
-        "settings": "⚙️ `/mode god`\n🧹 `/clear`\n🗑️ `/forget`\n🤖 `/models`"
+        "settings": "⚙️ `/mode god`\n🧹 `/clear`\n🗑️ `/forget`\n🤖 `/models`\n🛑 `/cancel`"
     }
     await c.message.answer(msg.get(c.data, "Unknown."))
 
@@ -808,7 +831,7 @@ async def cmd_frida_time(m: Message):
 @dp.message(Command("frida_json"))
 async def cmd_frida_json(m: Message, state: FSMContext):
     await state.set_state(JsonSpoofState.keyword)
-    await m.reply("Nhập URL hoặc Keyword cần đánh chặn (VD: /api/verify):")
+    await m.reply("Nhập URL hoặc Keyword cần đánh chặn (VD: /api/verify):\nGõ `/cancel` để hủy.")
 
 @dp.message(JsonSpoofState.keyword)
 async def get_json_keyword(m: Message, state: FSMContext):
@@ -822,7 +845,7 @@ async def get_json_keyword(m: Message, state: FSMContext):
 @dp.message(Command("frida_gen"))
 async def cmd_frida_gen(m: Message, state: FSMContext):
     await state.set_state(FridaGenState.cls)
-    await m.reply("Nhập tên Class (VD: AppDelegate):")
+    await m.reply("Nhập tên Class (VD: AppDelegate):\nGõ `/cancel` để hủy.")
 
 @dp.message(FridaGenState.cls)
 async def get_frida_cls(m: Message, state: FSMContext):
@@ -855,7 +878,7 @@ if (ObjC.available) {{
 
 @dp.message(Command("fuzz"))
 async def cmd_fuzz(m: Message, state: FSMContext):
-    await state.set_state(FuzzState.url); await m.reply("Nhập URL API:")
+    await state.set_state(FuzzState.url); await m.reply("Nhập URL API:\nGõ `/cancel` để hủy.")
 
 @dp.message(FuzzState.url)
 async def get_fuzz_url(m: Message, state: FSMContext):
@@ -869,31 +892,49 @@ async def get_fuzz_param(m: Message, state: FSMContext):
     res = await asyncio.to_thread(fuzz_api_server, d["url"], m.text.strip())
     await s.edit_text(f"**Kết quả:**\n\n{res[:4000]}")
 
+@dp.message(Command("get_strings"))
+async def cmd_strings(m: Message):
+    p = USER_FILES.get(m.from_user.id)
+    if not p: return await m.reply("Gửi IPA trước.")
+    s = await m.reply("🔍 Quét strings...")
+    try:
+        out, log = await asyncio.to_thread(mod_strings, p)
+    except Exception as e:
+        return await s.edit_text(f"❌ Lỗi: {str(e)[:200]}")
+    
+    cleanup_user_file(m.from_user.id) # Xóa IPA sau khi xong
+    if out: 
+        await s.edit_text(f"✅ {log}")
+        await send_file_smart(m, out); os.remove(out)
+    else: await s.edit_text(f"❌ {log}")
+
 @dp.message(Command("extract_api"))
 async def cmd_api(m: Message):
     p = USER_FILES.get(m.from_user.id)
     if not p: return await m.reply("Gửi IPA trước.")
     s = await m.reply("🕸️ Bới API...")
     out, log = await asyncio.to_thread(extract_api_endpoints, p)
+    
+    cleanup_user_file(m.from_user.id) # Xóa IPA sau khi xong
     if out: await s.edit_text(f"✅ {log}"); await send_file_smart(m, out); os.remove(out)
     else: await s.edit_text(f"❌ {log}")
 
 @dp.message(Command("patch_key"))
 async def cmd_patch(m: Message, state: FSMContext):
     if not USER_FILES.get(m.from_user.id): return await m.reply("Gửi IPA trước.")
-    await state.set_state(PatchKey.old_key); await m.reply("Nhập key cũ:")
+    await state.set_state(PatchKey.old_key); await m.reply("Nhập key cũ:\nGõ `/cancel` để hủy.")
 
 @dp.message(PatchKey.old_key)
 async def get_old(m: Message, state: FSMContext):
-    if m.text == "/cancel": await state.clear(); return await m.reply("Hủy.")
     await state.update_data(old=m.text.strip()); await state.set_state(PatchKey.new_key); await m.reply("Nhập key mới:")
 
 @dp.message(PatchKey.new_key)
 async def get_new(m: Message, state: FSMContext):
-    if m.text == "/cancel": await state.clear(); return await m.reply("Hủy.")
     d = await state.update_data(new=m.text.strip()); await state.clear()
     s = await m.reply("🔨 Patching...")
     out, log = await asyncio.to_thread(mod_patch, USER_FILES[m.from_user.id], m.from_user.id, d["old"], d["new"])
+    
+    cleanup_user_file(m.from_user.id) # Xóa IPA sau khi xong
     if out: await s.edit_text(f"✅ {log}"); await send_file_smart(m, out); os.remove(out)
     else: await s.edit_text(f"❌ {log}")
 
@@ -903,6 +944,8 @@ async def cmd_crack(m: Message):
     if not p: return await m.reply("Gửi IPA trước.")
     s = await m.reply("💥 Cracking...")
     out, log = await asyncio.to_thread(mod_crack, p, m.from_user.id)
+    
+    cleanup_user_file(m.from_user.id) # Xóa IPA sau khi xong
     if out: await s.edit_text(f"✅ {log}"); await send_file_smart(m, out); os.remove(out)
     else: await s.edit_text(f"❌ {log}")
 
@@ -912,6 +955,8 @@ async def cmd_frida(m: Message):
     if not p: return await m.reply("Gửi IPA trước.")
     s = await m.reply("💉 Injecting...")
     out, log = await asyncio.to_thread(mod_frida, p, m.from_user.id)
+    
+    cleanup_user_file(m.from_user.id) # Xóa IPA sau khi xong
     if out: await s.edit_text(f"✅ {log}"); await send_file_smart(m, out); os.remove(out)
     else: await s.edit_text(f"❌ {log}")
 
@@ -942,32 +987,75 @@ async def cmd_pack(m: Message):
     await s.edit_text(f"✅ Done.")
     await send_file_smart(m, out); os.remove(out)
 
+@dp.message(F.photo)
+async def handle_photo(m: Message):
+    s = await m.reply("👁️ analyzing...")
+    try:
+        f = await bot.get_file(m.photo[-1].file_id)
+        buf = io.BytesIO()
+        await bot.download_file(f.file_path, buf)
+        prompt = m.caption or "Mô tả chi tiết ảnh này bằng tiếng Việt."
+        res = await asyncio.to_thread(_vision, buf.getvalue(), "image/jpeg", prompt)
+        await s.edit_text(res[:4000])
+        save_chat(m.from_user.id, "User", f"[Ảnh] {prompt}")
+        save_chat(m.from_user.id, "AI", res[:1000])
+    except Exception as e:
+        await s.edit_text(f"❌ {str(e)[:200]}")
+
+@dp.message(F.voice)
+async def handle_voice(m: Message):
+    s = await m.reply("🎙️ transcribing...")
+    try:
+        f = await bot.get_file(m.voice.file_id)
+        buf = io.BytesIO()
+        await bot.download_file(f.file_path, buf)
+        text = await asyncio.to_thread(_transcribe, buf.getvalue())
+        if not text or text.startswith("⚠️"):
+            return await s.edit_text(f"❌ {text}")
+        await s.edit_text(f"📝 Đã nghe: *{text}*")
+        await agentic_chat(m, m.from_user.id, text)
+    except Exception as e:
+        await s.edit_text(f"❌ {str(e)[:200]}")
+
 @dp.message(F.document)
 async def handle_doc(m: Message):
     ext = os.path.splitext(m.document.file_name)[1].lower()
     
     if ext == ".ipa":
         s = await m.reply("⏳ Downloading IPA...")
-        p = f"temp_{m.from_user.id}.ipa"
-        await bot.download_file((await bot.get_file(m.document.file_id)).file_path, p)
-        USER_FILES[m.from_user.id] = p
-        await s.edit_text("✅ IPA loaded.")
+        try:
+            p = f"temp_{m.from_user.id}.ipa"
+            await bot.download_file((await bot.get_file(m.document.file_id)).file_path, p)
+            USER_FILES[m.from_user.id] = p
+            await s.edit_text("✅ IPA loaded. Dùng `/get_strings` `/extract_api` `/patch_key` `/crack_static` `/inject_frida`.")
+        except Exception as e:
+            await s.edit_text(f"❌ {str(e)[:200]}")
         return
     
-    s = await m.reply("⏳ Reading code...")
+    s = await m.reply("⏳ Reading...")
     p = f"temp_{m.from_user.id}{ext}"
-    await bot.download_file((await bot.get_file(m.document.file_id)).file_path, p)
     txt = ""
-    if ext == ".zip":
-        with zipfile.ZipFile(p, "r") as z:
-            for n in z.namelist():
-                if n.endswith(('.swift','.m','.h','.c','.cpp','.py','.md')) and z.getinfo(n).file_size < 50000:
-                    try: txt += f"\n=== {n} ===\n{z.read(n).decode('utf-8','ignore')[:3000]}\n"
-                    except: pass
-                    if len(txt) > 30000: break
-    os.remove(p)
-    save_memory(m.from_user.id, f"Source Code Context: {txt}")
-    await s.edit_text("✅ Code loaded.")
+    try:
+        await bot.download_file((await bot.get_file(m.document.file_id)).file_path, p)
+        if ext == ".zip":
+            with zipfile.ZipFile(p, "r") as z:
+                for n in z.namelist():
+                    if n.endswith(('.swift','.m','.h','.c','.cpp','.py','.js','.ts','.md','.json','.yml','.yaml')) and z.getinfo(n).file_size < 50000:
+                        try: txt += f"\n=== {n} ===\n{z.read(n).decode('utf-8','ignore')[:3000]}\n"
+                        except: pass
+                        if len(txt) > 30000: break
+        else:
+            with open(p, "r", encoding="utf-8", errors="ignore") as f: txt = f.read()[:30000]
+    except Exception as e:
+        await s.edit_text(f"❌ {str(e)[:200]}")
+        return
+    finally:
+        if os.path.exists(p): os.remove(p)
+        
+    if not txt.strip(): return await s.edit_text("⚠️ Không đọc được nội dung.")
+    
+    save_memory(m.from_user.id, f"Source Code Context:\n{txt}")
+    await s.edit_text(f"✅ Đã nạp {len(txt)} ký tự vào memory. Hỏi gì cũng được.")
 
 @dp.message(F.text)
 async def handle_text(m: Message):
@@ -983,6 +1071,7 @@ async def main():
         BotCommand(command="start", description="🚀 Menu"),
         BotCommand(command="models", description="🤖 Danh sách AI"),
         BotCommand(command="mode", description="🎭 Đổi mode AI"),
+        BotCommand(command="cancel", description="🛑 Hủy lệnh đang chờ"),
         BotCommand(command="frida_ssl", description="📜 Frida SSL Bypass"),
         BotCommand(command="frida_json", description="📜 Frida JSON Spoof"),
         BotCommand(command="frida_rc", description="📜 Frida RevenueCat Bypass"),
