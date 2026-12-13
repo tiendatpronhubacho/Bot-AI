@@ -2161,6 +2161,26 @@ def selftest(sample: Optional[str] = None) -> int:
     print(f"\n=== {ok} PASS / {fail} FAIL ===")
     return 0 if fail == 0 else 1
 
+@dp.message(Command("test_api"))
+async def cmd_test_api(m: Message):
+    providers = get_providers()
+    if not providers: return await m.reply("Không có API Key nào được cấu hình.")
+    msg = await m.reply("Đang test các API...")
+    results = []
+    for p in providers:
+        try:
+            payload = {"model": p["model"], "messages": [{"role": "user", "content": "ping"}], "max_tokens": 5}
+            headers = {"Authorization": f"Bearer {p['key']}", "Content-Type": "application/json"}
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.post(p["url"], json=payload, headers=headers)
+            if resp.status_code == 200:
+                results.append(f"✅ {p['name']}: OK")
+            else:
+                results.append(f"❌ {p['name']}: HTTP {resp.status_code} - {resp.text[:50]}")
+        except Exception as e:
+            results.append(f"❌ {p['name']}: {str(e)[:50]}")
+    await msg.edit_text("\n".join(results))
+
 async def main():
     print("[+] V89 ULTIMATE MERGED - Booting...")
     if not TELEGRAM_TOKEN:
