@@ -1005,9 +1005,9 @@ def get_providers():
     # 4. Gemini (Đọc từ biến môi trường hoặc dùng mặc định)
     if GEMINI_KEY: 
         gm_url = os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
-        gm_model = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+        gm_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
         p.append({
-            "name": "Gemini-3.8", 
+            "name": "Gemini-2.5", 
             "url": gm_url.rstrip("/") + "/chat/completions", 
             "key": GEMINI_KEY, 
             "model": gm_model
