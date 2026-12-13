@@ -1127,6 +1127,7 @@ TOOL_SPECS: List[Dict[str, Any]] = [
     {"name": "r2_cmd", "description": "Chạy radare2.", "args": {"path": "string", "cmd": "string"}},
     {"name": "kb_search", "description": "Tra ChromaDB.", "args": {"query": "string", "k": "int=4"}},
     {"name": "firestore_hijack", "description": "Đánh sập Firestore rules.", "args": {"api_key": "string", "project_id": "string", "uid": "string=null"}},
+    {"name": "send_file", "description": "Gửi file từ server về thẳng chat Telegram của người dùng.", "args": {"path": "string"}},
 ]
 
 class ToolBox:
