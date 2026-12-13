@@ -118,7 +118,7 @@ LLM_API_KEY    = clean_key(os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY
 LLM_MODEL      = clean_key(os.getenv("LLM_MODEL") or "gpt-4o-mini")
 GROQ_KEY = clean_key(os.getenv("GROQ_API_KEY"))
 GROQ_BASE_URL = clean_key(os.getenv("GROQ_BASE_URL") or "https://api.groq.com/openai/v1")
-GROQ_MODEL = clean_key(os.getenv("GROQ_MODEL") or "qwen-2.5-coder-32b")
+GROQ_MODEL = clean_key(os.getenv("GROQ_MODEL") or "qwen/qwen3.8-27b")
 
 ALLOWED_USERS_STR = clean_key(os.getenv("ALLOWED_USERS")) or ""
 ALLOWED_USERS = {int(uid.strip()) for uid in ALLOWED_USERS_STR.split(",") if uid.strip().isdigit()}
@@ -989,7 +989,7 @@ def get_providers():
     GROQ_KEY = clean_key(os.getenv("GROQ_API_KEY"))
     if GROQ_KEY:
         groq_url = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
-        groq_model = os.getenv("GROQ_MODEL", "qwen-2.5-coder-32b")
+        groq_model = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
         p.append({
             "name": "Groq", 
             "url": groq_url.rstrip("/") + "/chat/completions", 
