@@ -1210,12 +1210,16 @@ class ToolBox:
             rows.append(f"{s.name} | {s.value:#x} | {off_s} | {kind}")
         return "\n".join(rows)
 
-        def _resolve_offset(self, b: Any, offset: Any, vaddr: bool = True) -> int:
+            def _resolve_offset(self, b: Any, offset: Any, vaddr: bool = True) -> int:
+        if offset is None:
+            raise ToolError("Lỗi: Bạn chưa truyền tham số 'offset' vào tool.")
+        
         val = parse_int(offset)
+        
         if vaddr:
             # Nếu LLM ngu học truyền vaddr=0, chặn nó lại
             if val == 0: 
-                raise ToolError("Lỗi: Bạn đang truyền offset=0. Hãy truyền vaddr thực tế (ví dụ: 0x1000ad3b4).")
+                raise ToolError("Lỗi: Bạn đang truyền offset=0. Hãy truyền vaddr thực tế (ví dụ: 0x1000ad3b4) chứ không được truyền 0.")
             try: return b.offset_of(val)
             except Exception:
                 if val < len(getattr(b, "data", b"")): return val
