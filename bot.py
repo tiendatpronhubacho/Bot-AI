@@ -1219,7 +1219,7 @@ class ToolBox:
             rows.append(f"{s.name} | {s.value:#x} | {off_s} | {kind}")
         return "\n".join(rows)
 
-                def _resolve_offset(self, b: Any, offset: Any, vaddr: bool = True) -> int:
+        def _resolve_offset(self, b: Any, offset: Any, vaddr: bool = True) -> int:
         if offset is None:
             raise ToolError("Lỗi: Bạn chưa truyền tham số 'offset' vào tool.")
         
