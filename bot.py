@@ -2085,7 +2085,7 @@ async def on_text_logic(message: Message, user_id: int, task: str):
         BOT_STATE[user_id] = history[-20:]
         
         with contextlib.suppress(TelegramBadRequest):
-            await progress.edit_text(truncate(f"🤖 <b>bước: {result.get('steps')}</b>\n\n{final}", 3900, ""), parse_mode=None)
+    await progress.edit_text(truncate(f"🤖 <b>bước: {result.get('steps')}</b>\n\n{final}", 3900, ""), parse_mode="HTML")
     except Exception as exc:
         await progress.edit_text(f"💥 {type(exc).__name__}: {exc}")
 
