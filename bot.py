@@ -658,9 +658,9 @@ if (ObjC.available) {
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     await message.reply(
-        "⚡ **THE ORIGIN V76 - FULL RE AGENT**\n\n"
+        "⚡ **THE ORIGIN V77 - FULL RE AGENT**\n\n"
         "👉 Gửi file IPA: `/get_strings`, `/crack_static`, `/inject_frida`.\n"
-        "👉 Gửi file Source/Zip: Chat hoặc `/pack` để AI sửa code.\n"
+        "👉 Sửa code qua Git: `/git_fix <url> <yêu cầu>`.\n"
         "🎭 `/mode god` — Bật chế độ không giới hạn.\n"
         "🧹 `/clear` — Xóa context."
     )
@@ -699,6 +699,108 @@ async def cmd_clear(message: types.Message):
     conn.execute("DELETE FROM history WHERE user_id=?", (message.from_user.id,))
     conn.commit(); conn.close()
     await message.reply("🧹 Đã xóa context và memory.")
+
+@dp.message(Command("git_fix"))
+async def cmd_git_fix(message: types.Message):
+    args = message.text.replace("/git_fix", "").strip().split(maxsplit=1)
+    if len(args) < 2:
+        return await message.reply("Usage: `/git_fix <repo_url> <yêu cầu>`\nEx: `/git_fix https://github.com/user/repo Sửa lỗi hàm isPremium`")
+    repo_url, task = args[0], args[1]
+    if not GITHUB_TOKEN:
+        return await message.reply("❌ Cần GITHUB_TOKEN trên Render để push code.")
+    
+    status = await message.reply("⏳ [1/4] Đang clone repo...")
+    uid = message.from_user.id
+    td = f"git_fix_{uid}"
+    shutil.rmtree(td, ignore_errors=True)
+    
+    if not await asyncio.to_thread(_clone, repo_url, td):
+        return await status.edit_text("❌ Clone thất bại. Repo private?")
+        
+    await status.edit_text("📦 [2/4] Đang đọc source code...")
+    code = ""
+    code_exts = ('.swift','.m','.mm','.h','.c','.cpp','.py','.json','.plist','.js','.jsx','.ts','.tsx',
+                 '.html','.css','.scss','.sh','.yml','.yaml','.toml','.md','.go','.rs','.java','.kt',
+                 '.rb','.php','.sql','.xml','.gradle','.dart','.vue','.svelte')
+    for root, _, files in os.walk(td):
+        if ".git" in root.split(os.sep): continue
+        for fn in files:
+            if fn.endswith(code_exts):
+                fp = os.path.join(root, fn)
+                try:
+                    if os.path.getsize(fp) > 40000: continue
+                    with open(fp, "rb") as f:
+                        raw = f.read()
+                    if b"\x00" in raw[:2048]: continue
+                    code += f"\n--- {os.path.relpath(fp, td)} ---\n{raw.decode('utf-8', errors='ignore')}\n"
+                except: pass
+    if not code.strip():
+        shutil.rmtree(td, ignore_errors=True)
+        return await status.edit_text("❌ Không tìm thấy source code text.")
+        
+    await status.edit_text("🧠 [3/4] AI đang viết code sửa lỗi...")
+    full = (
+        f"You are an expert Reverse Engineer. Context code from repo:\n{code[:40000]}\n\n"
+        f"TASK: {task}\n"
+        f"Output ALL modified files in this EXACT format:\n"
+        f"<<<FILE: path/to/file.ext>>>\n"
+        f"code_here\n"
+        f"<<<END FILE>>>\n"
+        f"ONLY OUTPUT THE CODE TAGS. NO EXPLANATIONS."
+    )
+    
+    ai = await asyncio.to_thread(call_ai_sync, full, True)
+    if ai.startswith("ERROR:") or is_refusal(ai):
+        shutil.rmtree(td, ignore_errors=True)
+        return await status.edit_text(f"❌ AI từ chối hoặc lỗi: {ai[:300]}")
+        
+    files = {}
+    if "<<<FILE:" in ai:
+        for part in ai.split("<<<FILE:")[1:]:
+            try:
+                h, c = part.split(">>>", 1)
+                name = h.strip()
+                file_code = c.split("<<<END FILE>>>")[0].strip()
+                if file_code.startswith("```"): file_code = "\n".join(file_code.split("\n")[1:])
+                if file_code.endswith("```"): file_code = "\n".join(file_code.split("\n")[:-1])
+                files[name] = file_code
+            except: pass
+            
+    if not files:
+        shutil.rmtree(td, ignore_errors=True)
+        return await status.edit_text(f"❌ AI sai format hoặc không sửa gì.\n{ai[:300]}")
+        
+    await status.edit_text(f"💾 [4/4] Đang lưu và push lên GitHub ({len(files)} files)...")
+    
+    for path, content in files.items():
+        fp = os.path.join(td, path)
+        os.makedirs(os.path.dirname(fp), exist_ok=True)
+        with open(fp, "w", encoding="utf-8") as f:
+            f.write(content)
+            
+    try:
+        env = os.environ.copy()
+        auth = base64.b64encode(f"x-access-token:{GITHUB_TOKEN}".encode("utf-8")).decode("ascii")
+        env["GIT_CONFIG_COUNT"] = "1"
+        env["GIT_CONFIG_KEY_0"] = "http.extraheader"
+        env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {auth}"
+        
+        subprocess.run(["git", "config", "user.email", "bot@tactical.ai"], cwd=td, check=True)
+        subprocess.run(["git", "config", "user.name", "Tactical Bot"], cwd=td, check=True)
+        subprocess.run(["git", "add", "."], cwd=td, check=True)
+        subprocess.run(["git", "commit", "-m", f"AI Fix: {task[:50]}"], cwd=td, check=True)
+        
+        r = subprocess.run(["git", "push"], cwd=td, env=env, capture_output=True, text=True)
+        
+        shutil.rmtree(td, ignore_errors=True)
+        
+        if r.returncode == 0:
+            await status.edit_text(f"✅ **Thành công!** Đã push {len(files)} file lên GitHub.\n[Link Repo]({repo_url})")
+        else:
+            await status.edit_text(f"❌ Push thất bại:\n{r.stderr[:500]}")
+    except Exception as e:
+        shutil.rmtree(td, ignore_errors=True)
+        await status.edit_text(f"❌ Lỗi khi commit/push: {e}")
 
 @dp.message(Command("get_strings"))
 async def cmd_get_strings(message: types.Message):
@@ -1004,10 +1106,11 @@ async def handle_text(message: types.Message):
 # [11] BOOT
 # ============================================================
 async def main():
-    print("[+] THE ORIGIN V76 - Booting...")
+    print("[+] THE ORIGIN V77 - Booting...")
     
     commands = [
         BotCommand(command="start", description="🚀 Khởi động bot"),
+        BotCommand(command="git_fix", description="🔧 Sửa code trực tiếp qua Github Link"),
         BotCommand(command="get_strings", description="🔍 Quét strings (IPA)"),
         BotCommand(command="patch_key", description="🔑 Đổi key (IPA)"),
         BotCommand(command="crack_static", description="💥 Patch mã máy (IPA)"),
@@ -1022,7 +1125,7 @@ async def main():
     await bot.set_my_commands(commands)
 
     print("[+] Waiting 15s for old instance to shut down...")
-    await asyncio.sleep(15)  # Bắt buộc phải có để tránh lỗi TelegramConflictError trên Render
+    await asyncio.sleep(15)  # Tránh lỗi trùng instance trên Render
 
     print("[+] Deleting webhook and starting polling...")
     await bot.delete_webhook(drop_pending_updates=True)
