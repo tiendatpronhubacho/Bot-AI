@@ -104,8 +104,8 @@ GEMINI_KEY     = clean_key(os.getenv("GEMINI_API_KEY"))
 GROQ_KEY       = clean_key(os.getenv("GROQ_API_KEY"))
 OPENROUTER_KEY = clean_key(os.getenv("OPENROUTER_KEY"))
 NVIDIA_KEY = clean_key(os.getenv("NVIDIA_KEY") or os.getenv("NVIDIA_API_KEY"))
-NVIDIA_BASE_URL = clean_key(os.getenv("NVIDIA_BASE_URL") or "https://integrate.api.nvidia.com/v1")
-NVIDIA_MODEL = clean_key(os.getenv("NVIDIA_MODEL") or "z-ai/glm-5.3-flash")
+NVIDIA_BASE_URL = clean_key(os.getenv("NVIDIA_BASE_URL") or "https://apijailbreak.wispbyte.app/v1")
+NVIDIA_MODEL = clean_key(os.getenv("NVIDIA_MODEL") or "deepseek-v4.1-flash")
 HUGGINGFACE_KEY = clean_key(os.getenv("HUGGINGFACE_KEY"))
 DEEPSEEK_KEY   = clean_key(os.getenv("DEEPSEEK_KEY"))
 DEEPINFRA_KEY  = clean_key(os.getenv("DEEPINFRA_KEY"))
@@ -989,12 +989,15 @@ def get_providers():
     
     # 1. NVIDIA (Ưu tiên số 1 - DeepSeek v4, hàng Tàu ít từ chối)
         # 1. NVIDIA (Ưu tiên số 1 - DeepSeek v4)
+        # 1. NVIDIA (DeepSeek v4 từ API Jailbreak)
     if NVIDIA_KEY: 
+        nv_url = os.getenv("NVIDIA_BASE_URL", "https://apijailbreak.wispbyte.app/v1")
+        nv_model = os.getenv("NVIDIA_MODEL", "deepseek-v4.1-flash")
         p.append({
             "name": "NVIDIA-DeepSeek", 
-            "url": NVIDIA_BASE_URL.rstrip("/") + "/chat/completions", 
+            "url": nv_url.rstrip("/") + "/chat/completions", 
             "key": NVIDIA_KEY, 
-            "model": NVIDIA_MODEL
+            "model": nv_model
         })
 
     # 2. GROQ (Dự phòng 1 - Nhanh, nhưng thỉnh thoảng bị từ chối)
