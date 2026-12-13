@@ -1326,17 +1326,19 @@ class ToolBox:
 
     async def _send_file(self, args: Dict[str, Any]) -> str:
         path_str = str(args.get("path") or "").strip()
-        if not path_str: raise ToolError("Cần 'path' để gửi file")
+        if not path_str: 
+            raise ToolError("Cần 'path' để gửi file")
         
         p = safe_path(path_str, must_exist=True)
-        if not p.is_file(): raise ToolError(f"{p} không phải là file")
+        if not p.is_file(): 
+            raise ToolError(f"{p} không phải là file")
         
         if not self.chat_id:
             raise ToolError("Không tìm thấy context Telegram để gửi (chat_id bị None)")
             
         try:
-            # Dùng bot.send_document thay vì message.answer_document
-            await bot.send_document(self.chat_id, FSIFile(str(p)))
+            # SỬA CHỖ NÀY: FSIFile -> FSInputFile
+            await bot.send_document(self.chat_id, FSInputFile(str(p)))
             return f"Đã gửi file {p.name} ({human_bytes(p.stat().st_size)}) về Telegram thành công."
         except Exception as e:
             raise ToolError(f"Lỗi khi gửi file qua Telegram API: {str(e)}")
