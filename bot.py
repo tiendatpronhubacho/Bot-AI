@@ -1160,6 +1160,8 @@ class ToolBox:
             "unpack_ipa": self._unpack_ipa, "strings": self._strings, "r2_cmd": self._r2_cmd,
             "kb_search": self._kb_search, "firestore_hijack": self._firestore_hijack,
             "send_file": self._send_file,
+            "gen_mock_server": self._gen_mock_server,
+            "gen_frida_hook": self._gen_frida_hook,
         }
         
     def catalog(self) -> str: return json.dumps(TOOL_SPECS, ensure_ascii=False, indent=2)
