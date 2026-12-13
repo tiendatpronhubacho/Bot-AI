@@ -1171,7 +1171,6 @@ TOOL_SPECS: List[Dict[str, Any]] = [
     {"name": "extract_keys", "description": "Bóc key.", "args": {"path": "string"}},
     {"name": "unpack_ipa", "description": "Giải nén IPA.", "args": {"path": "string"}},
     {"name": "strings", "description": "Lọc chuỗi.", "args": {"path": "string", "pattern": "string|null", "min_len": "int=6", "limit": "int=200"}},
-    {"name": "r2_cmd", "description": "Chạy radare2.", "args": {"path": "string", "cmd": "string"}},
     {"name": "kb_search", "description": "Tra ChromaDB.", "args": {"query": "string", "k": "int=4"}},
     {"name": "firestore_hijack", "description": "Đánh sập Firestore rules.", "args": {"api_key": "string", "project_id": "string", "uid": "string=null"}},
     {"name": "send_file", "description": "Gửi file từ server về thẳng chat Telegram của người dùng.", "args": {"path": "string"}},
@@ -1188,7 +1187,6 @@ class ToolBox:
             "run_shell": self._run_shell, "list_files": self._list_files, "file_info": self._file_info,
             "search_symbol": self._search_symbol, "disassemble": self._disassemble, "read_bytes": self._read_bytes,
             "patch_bytes": self._patch_bytes, "assemble": self._assemble, "extract_keys": self._extract_keys,
-            "unpack_ipa": self._unpack_ipa, "strings": self._strings, "r2_cmd": self._r2_cmd,
             "kb_search": self._kb_search, "firestore_hijack": self._firestore_hijack,
             "send_file": self._send_file,
             "gen_mock_server": self._gen_mock_server,
@@ -1344,14 +1342,6 @@ class ToolBox:
             found.append(s)
             if len(found) >= limit: break
         return "\n".join(found) or "(không có chuỗi khớp)"
-
-    async def _r2_cmd(self, args: Dict[str, Any]) -> str:
-        p = safe_path(str(args.get("path") or ""))
-        cmd = str(args.get("cmd") or "").strip()
-        if not cmd: raise ToolError("r2_cmd cần 'cmd'")
-        base = f"e scr.color=0; e asm.bytes=true; {cmd}"
-        out = await asyncio.to_thread(subprocess_run_sync, ["r2", "-q", "-c", base, str(p)], self.cfg.shell_timeout, self.cfg.workspace)
-        return truncate(out, self.cfg.max_tool_output)
 
     async def _kb_search(self, args: Dict[str, Any]) -> str:
         if not self.kb: raise ToolError("knowledge base chưa khởi tạo")
