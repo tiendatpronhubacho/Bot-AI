@@ -1289,6 +1289,25 @@ class ToolBox:
         if not api_key or not project_id: raise ToolError("Cần api_key và project_id")
         return await asyncio.to_thread(firestore_hijack, api_key, project_id, uid)
 
+    async def _send_file(self, args: Dict[str, Any]) -> str:
+        path_str = str(args.get("path") or "").strip()
+        if not path_str: 
+            raise ToolError("Cần 'path' để gửi file")
+        
+        p = safe_path(path_str, must_exist=True)
+        if not p.is_file(): 
+            raise ToolError(f"{p} không phải là file")
+        
+        if not self.current_message:
+            raise ToolError("Không tìm thấy context Telegram để gửi (current_message bị None)")
+            
+        try:
+            doc = FSInputFile(str(p), filename=p.name)
+            await self.current_message.answer_document(document=doc)
+            return f"Đã gửi file {p.name} ({human_bytes(p.stat().st_size)}) về Telegram thành công."
+        except Exception as e:
+            raise ToolError(f"Lỗi khi gửi file qua Telegram API: {str(e)}")
+            
 # ============================================================
 # [14] AGENTIC CORE
 # ============================================================
