@@ -103,7 +103,9 @@ WORKER_URL     = clean_key(os.getenv("WORKER_URL"))
 GEMINI_KEY     = clean_key(os.getenv("GEMINI_API_KEY"))
 GROQ_KEY       = clean_key(os.getenv("GROQ_API_KEY"))
 OPENROUTER_KEY = clean_key(os.getenv("OPENROUTER_KEY"))
-NVIDIA_KEY     = clean_key(os.getenv("NVIDIA_KEY") or os.getenv("NVIDIA_API_KEY"))
+NVIDIA_KEY = clean_key(os.getenv("NVIDIA_KEY") or os.getenv("NVIDIA_API_KEY"))
+NVIDIA_BASE_URL = clean_key(os.getenv("NVIDIA_BASE_URL") or "https://integrate.api.nvidia.com/v1")
+NVIDIA_MODEL = clean_key(os.getenv("NVIDIA_MODEL") or "deepseek-ai/deepseek-v4-flash-0731")
 HUGGINGFACE_KEY = clean_key(os.getenv("HUGGINGFACE_KEY"))
 DEEPSEEK_KEY   = clean_key(os.getenv("DEEPSEEK_KEY"))
 DEEPINFRA_KEY  = clean_key(os.getenv("DEEPINFRA_KEY"))
@@ -985,7 +987,17 @@ def mod_frida(ipa: str, uid: int):
 def get_providers():
     p = []
     
-    # 1. GROQ (Ưu tiên số 1 - Free, Tốc độ cao)
+    # 1. NVIDIA (Ưu tiên số 1 - DeepSeek v4, hàng Tàu ít từ chối)
+        # 1. NVIDIA (Ưu tiên số 1 - DeepSeek v4)
+    if NVIDIA_KEY: 
+        p.append({
+            "name": "NVIDIA-DeepSeek", 
+            "url": NVIDIA_BASE_URL.rstrip("/") + "/chat/completions", 
+            "key": NVIDIA_KEY, 
+            "model": NVIDIA_MODEL
+        })
+
+    # 2. GROQ (Dự phòng 1 - Nhanh, nhưng thỉnh thoảng bị từ chối)
     GROQ_KEY = clean_key(os.getenv("GROQ_API_KEY"))
     if GROQ_KEY:
         groq_url = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
@@ -997,7 +1009,7 @@ def get_providers():
             "model": groq_model
         })
     
-    # 2. Agnes
+    # 3. Agnes
     if AGNES_KEY: 
         p.append({
             "name": "Agnes", 
@@ -1006,24 +1018,13 @@ def get_providers():
             "model": "agnes-2.5-flash"
         })
 
-    # 3. Cloudflare
+    # 4. Cloudflare
     if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN: 
         p.append({
             "name": "Cloudflare", 
             "url": f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions", 
             "key": CLOUDFLARE_API_TOKEN, 
             "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-        })
-
-    # 4. NVIDIA
-    if NVIDIA_KEY: 
-        nv_url = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
-        nv_model = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
-        p.append({
-            "name": "NVIDIA-Nemotron", 
-            "url": nv_url.rstrip("/") + "/chat/completions", 
-            "key": NVIDIA_KEY, 
-            "model": nv_model
         })
 
     # 5. Gemini
@@ -1037,7 +1038,7 @@ def get_providers():
             "model": gm_model
         })
 
-    # 6. OpenRouter (Nếu He vẫn còn giữ key này)
+    # 6. OpenRouter
     OPENROUTER_KEY = clean_key(os.getenv("OPENROUTER_KEY"))
     if OPENROUTER_KEY:
         p.append({
