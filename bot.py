@@ -985,7 +985,19 @@ def mod_frida(ipa: str, uid: int):
 def get_providers():
     p = []
     
-    # 1. Agnes
+    # 1. GROQ (Ưu tiên số 1 - Free, Tốc độ cao)
+    GROQ_KEY = clean_key(os.getenv("GROQ_API_KEY"))
+    if GROQ_KEY:
+        groq_url = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
+        groq_model = os.getenv("GROQ_MODEL", "qwen-2.5-coder-32b")
+        p.append({
+            "name": "Groq", 
+            "url": groq_url.rstrip("/") + "/chat/completions", 
+            "key": GROQ_KEY, 
+            "model": groq_model
+        })
+    
+    # 2. Agnes
     if AGNES_KEY: 
         p.append({
             "name": "Agnes", 
@@ -993,8 +1005,8 @@ def get_providers():
             "key": AGNES_KEY, 
             "model": "agnes-2.5-flash"
         })
-    
-    # 2. Cloudflare
+
+    # 3. Cloudflare
     if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN: 
         p.append({
             "name": "Cloudflare", 
@@ -1002,8 +1014,8 @@ def get_providers():
             "key": CLOUDFLARE_API_TOKEN, 
             "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
         })
-        
-    # 3. NVIDIA (Đọc từ biến môi trường hoặc dùng mặc định)
+
+    # 4. NVIDIA
     if NVIDIA_KEY: 
         nv_url = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
         nv_model = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
@@ -1013,18 +1025,28 @@ def get_providers():
             "key": NVIDIA_KEY, 
             "model": nv_model
         })
-    
-    # 4. Gemini (Đọc từ biến môi trường hoặc dùng mặc định)
+
+    # 5. Gemini
     if GEMINI_KEY: 
         gm_url = os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
         gm_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
         p.append({
-            "name": "Gemini-2.5", 
+            "name": "Gemini", 
             "url": gm_url.rstrip("/") + "/chat/completions", 
             "key": GEMINI_KEY, 
             "model": gm_model
         })
-    
+
+    # 6. OpenRouter (Nếu He vẫn còn giữ key này)
+    OPENROUTER_KEY = clean_key(os.getenv("OPENROUTER_KEY"))
+    if OPENROUTER_KEY:
+        p.append({
+            "name": "OpenRouter-Dolphin", 
+            "url": "https://openrouter.ai/api/v1/chat/completions", 
+            "key": OPENROUTER_KEY, 
+            "model": "cognitivecomputations/dolphin-mixtral-8x7b" 
+        })
+
     return p
 
 def _extract_content(data: dict) -> str | None:
