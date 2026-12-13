@@ -1368,13 +1368,13 @@ class AgenticCore:
                 res = on_event(ev)
                 if asyncio.iscoroutine(res): await res
 
-        messages = [self.system_message()]
-        if history: messages.extend(history[-20:])
-        ctx = self.rag_context(task)
-        user_content = task if not ctx else f"{task}\n\n[KIẾN THỨC LIÊN QUAN]\n{ctx}"
-        messages.append({"role": "user", "content": user_content})
+            messages = [self.system_message()]
+            if history: messages.extend(history[-20:])
+            ctx = self.rag_context(task)
+            user_content = task if not ctx else f"{task}\n\n[KIẾN THỨC LIÊN QUAN]\n{ctx}"
+            messages.append({"role": "user", "content": user_content})
 
-        seen, steps, transcript = {}, 0, []
+            seen, steps, transcript = {}, 0, []
             for steps in range(1, self.cfg.max_agent_steps + 1):
                 try:
                     reply = await self.llm.chat(messages)
@@ -1384,8 +1384,8 @@ class AgenticCore:
                 except Exception as e:
                     await emit({"type": "final", "text": f"❌ Lỗi LLM: {e}"})
                     return {"final": str(e), "steps": steps}
-
-                obj = extract_json_object(reply)
+                    
+            obj = extract_json_object(reply)
                 if obj is None:
                     # Nếu LLM trả text rác, bắt nó thử lại
                     messages.append({"role": "assistant", "content": reply})
