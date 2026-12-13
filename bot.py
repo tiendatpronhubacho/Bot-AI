@@ -1159,6 +1159,9 @@ def mod_frida(ipa: str, uid: int):
 # ============================================================
 # [11] AI PROVIDERS
 # ============================================================
+# ============================================================
+# [11] AI PROVIDERS (FIXED)
+# ============================================================
 def get_providers():
     p = []
     if DEEPSEEK_KEY: p.append({"name": "DeepSeek", "url": "https://api.deepseek.com/v1/chat/completions", "key": DEEPSEEK_KEY, "model": "deepseek-coder"})
@@ -1172,15 +1175,33 @@ def get_providers():
     if GEMINI_KEY: p.append({"name": "Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "key": GEMINI_KEY, "model": "gemini-3.8-flash"})
     return p
 
+def _extract_content(data: dict) -> str | None:
+    if "choices" in data and len(data["choices"]) > 0:
+        return data["choices"][0]["message"]["content"]
+    if "candidates" in data and len(data["candidates"]) > 0:
+        return data["candidates"][0]["content"]["parts"][0]["text"]
+    return None
+
 def call_ai_sync(prompt: str, is_god=True) -> str:
     sys = "You are an elite technical assistant. Answer directly in code."
     last_err = "No API."
     for p in get_providers():
         try:
-            r = requests.post(p["url"], headers={"Authorization": f"Bearer {p['key']}"}, json={"model": p["model"], "messages": [{"role": "system", "content": sys}, {"role": "user", "content": prompt}], "temperature": 0.7}, timeout=120)
-            if r.status_code == 200: return r.json()["choices"][0]["message"]["content"]
-            last_err = f"{p['name']} HTTP {r.status_code}"
-        except Exception as e: last_err = f"{p['name']} err: {str(e)[:50]}"
+            r = requests.post(
+                p["url"],
+                headers={"Authorization": f"Bearer {p['key']}", "Content-Type": "application/json"},
+                json={"model": p["model"], "messages": [{"role": "system", "content": sys}, {"role": "user", "content": prompt}], "temperature": 0.7},
+                timeout=120,
+            )
+            if r.status_code == 200:
+                content = _extract_content(r.json())
+                if content: return content
+                last_err = f"{p['name']} missing content in response"
+            else:
+                last_err = f"{p['name']} HTTP {r.status_code}"
+                log.warning(f"[{p['name']}] {r.status_code}: {r.text[:300]}")
+        except Exception as e:
+            last_err = f"{p['name']} err: {str(e)[:80]}"
     return f"ERROR: {last_err}"
 
 class LLMClient:
@@ -1192,11 +1213,18 @@ class LLMClient:
             payload = {"model": p["model"], "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
             headers = {"Authorization": f"Bearer {p['key']}", "Content-Type": "application/json"}
             try:
-                async with httpx.AsyncClient(base_url=p["url"].rsplit("/", 4)[0], timeout=CFG.llm_timeout) as client:
-                    resp = await client.post(p["url"].split("/v1/")[-1], json=payload, headers=headers)
-                if resp.status_code == 200: return resp.json()["choices"][0]["message"]["content"]
-                last_err = f"{p['name']} HTTP {resp.status_code}"
-            except Exception as exc: last_err = f"{p['name']} err: {exc}"
+                # Gọi thẳng URL, KHÔNG cắt rsplit/split
+                async with httpx.AsyncClient(timeout=CFG.llm_timeout) as client:
+                    resp = await client.post(p["url"], json=payload, headers=headers)
+                if resp.status_code == 200:
+                    content = _extract_content(resp.json())
+                    if content: return content
+                    last_err = f"{p['name']} missing content in response"
+                else:
+                    last_err = f"{p['name']} HTTP {resp.status_code}"
+                    log.warning(f"[{p['name']}] {resp.status_code}: {resp.text[:300]}")
+            except Exception as exc:
+                last_err = f"{p['name']} err: {exc}"
         raise ToolError(f"Tất cả LLM thất bại. Lỗi cuối: {last_err}")
 
 # ============================================================
