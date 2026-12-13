@@ -973,25 +973,16 @@ def mod_frida(ipa: str, uid: int):
 def get_providers():
     p = []
     
-    # 1. NVIDIA (Dùng model Llama 3.1 70B mặc định, ổn định nhất)
-    if NVIDIA_KEY: 
+    # 1. Agnes
+    if AGNES_KEY: 
         p.append({
-            "name": "NVIDIA-Llama", 
-            "url": "https://integrate.api.nvidia.com/v1/chat/completions", 
-            "key": NVIDIA_KEY, 
-            "model": "meta/llama-3.1-70b-instruct"
+            "name": "Agnes", 
+            "url": "https://apihub.agnes-ai.com/v1/chat/completions", 
+            "key": AGNES_KEY, 
+            "model": "agnes-2.5-flash"
         })
     
-    # 2. Gemini (Dùng bản 2.0 Flash mới nhất)
-    if GEMINI_KEY: 
-        p.append({
-            "name": "Gemini", 
-            "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", 
-            "key": GEMINI_KEY, 
-            "model": "gemini-2.0-flash"
-        })
-        
-    # 3. Cloudflare (Đang ngon)
+    # 2. Cloudflare
     if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN: 
         p.append({
             "name": "Cloudflare", 
@@ -999,14 +990,27 @@ def get_providers():
             "key": CLOUDFLARE_API_TOKEN, 
             "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
         })
-    
-    # 4. Agnes (Hardcode URL để không bị lỗi thiếu https)
-    if AGNES_KEY: 
+        
+    # 3. NVIDIA (Đọc từ biến môi trường hoặc dùng mặc định)
+    if NVIDIA_KEY: 
+        nv_url = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
+        nv_model = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")
         p.append({
-            "name": "Agnes", 
-            "url": "https://apihub.agnes-ai.com/v1/chat/completions", 
-            "key": AGNES_KEY, 
-            "model": "agnes-2.5-flash"
+            "name": "NVIDIA-Nemotron", 
+            "url": nv_url.rstrip("/") + "/chat/completions", 
+            "key": NVIDIA_KEY, 
+            "model": nv_model
+        })
+    
+    # 4. Gemini (Đọc từ biến môi trường hoặc dùng mặc định)
+    if GEMINI_KEY: 
+        gm_url = os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
+        gm_model = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+        p.append({
+            "name": "Gemini-3.8", 
+            "url": gm_url.rstrip("/") + "/chat/completions", 
+            "key": GEMINI_KEY, 
+            "model": gm_model
         })
     
     return p
