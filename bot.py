@@ -1014,14 +1014,22 @@ class LLMClient:
             payload = {"model": p["model"], "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
             headers = {"Authorization": f"Bearer {p['key']}", "Content-Type": "application/json"}
             try:
+                # Gọi thẳng URL, KHÔNG dùng rsplit/split
                 async with httpx.AsyncClient(timeout=CFG.llm_timeout) as client:
                     resp = await client.post(p["url"], json=payload, headers=headers)
+                
                 if resp.status_code == 200:
-                    c = _extract_content(resp.json())
-                    if c: return c
-                    last_err = f"{p['name']} missing content"
-                else: last_err = f"{p['name']} HTTP {resp.status_code}"
-            except Exception as exc: last_err = f"{p['name']} err: {exc}"
+                    data = resp.json()
+                    if "choices" in data and len(data["choices"]) > 0:
+                        return data["choices"][0]["message"]["content"]
+                    elif "candidates" in data: # Fallback cho Gemini native
+                        return data["candidates"][0]["content"]["parts"][0]["text"]
+                    last_err = f"{p['name']} missing choices"
+                else:
+                    last_err = f"{p['name']} HTTP {resp.status_code}"
+                    log.warning(f"[{p['name']}] {resp.status_code}: {resp.text[:300]}")
+            except Exception as exc:
+                last_err = f"{p['name']} err: {exc}"
         raise ToolError(f"Tất cả LLM thất bại. Lỗi cuối: {last_err}")
 
 # ============================================================
