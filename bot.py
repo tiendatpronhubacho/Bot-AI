@@ -1217,6 +1217,25 @@ async def on_btn(c: CallbackQuery, state: FSMContext):
 async def cmd_models(m: Message):
     await m.reply("🤖 **AI Providers:**\n1. DeepSeek\n2. DeepInfra\n3. HF-Dolphin\n4. OR-Dolphin\n5. Agnes\n6. Groq\n7. NVIDIA\n8. Cloudflare\n9. Gemini\n\nĐổi: `/mode [normal|god|hacker|coder]`")
 
+@dp.message(Command("check_env"))
+async def cmd_check_env(m: Message):
+    def inspect(val):
+        if val is None:
+            return "❌ None (Không tìm thấy biến)"
+        if not val:
+            return "⚠️ Chuỗi rỗng"
+        # Ẩn token, chỉ hiện 4 ký tự đầu, kèm độ dài để check dính space
+        return f"✅ OK (Dài: {len(val)} ký tự) | Đầu: {val[:4]}... | Đuôi: ...{val[-4:]}"
+
+    status = (
+        f"🔍 **CHẨN ĐOÁN ENV**\n\n"
+        f"🐙 GITHUB_TOKEN: {inspect(GITHUB_TOKEN)}\n"
+        f"🔑 TELEGRAM_TOKEN: {inspect(TELEGRAM_TOKEN)}\n"
+        f"🧠 GEMINI_API_KEY: {inspect(GEMINI_KEY)}\n\n"
+        f"💡 *Lưu ý: Token GitHub chuẩn dài 40 hoặc 93 ký tự. Nếu dài hơn -> dính dấu cách.*"
+    )
+    await m.reply(status)
+    
 @dp.message(Command("forget"))
 async def cmd_forget(m: Message):
     if memory_col:
