@@ -1368,57 +1368,60 @@ class AgenticCore:
                 res = on_event(ev)
                 if asyncio.iscoroutine(res): await res
 
-            messages = [self.system_message()]
-            if history: messages.extend(history[-20:])
-            ctx = self.rag_context(task)
-            user_content = task if not ctx else f"{task}\n\n[KIẾN THỨC LIÊN QUAN]\n{ctx}"
-            messages.append({"role": "user", "content": user_content})
+        messages = [self.system_message()]
+        if history: messages.extend(history[-20:])
+        ctx = self.rag_context(task)
+        user_content = task if not ctx else f"{task}\n\n[KIẾN THỨC LIÊN QUAN]\n{ctx}"
+        messages.append({"role": "user", "content": user_content})
 
-            seen, steps, transcript = {}, 0, []
-            for steps in range(1, self.cfg.max_agent_steps + 1):
-                try:
-                    reply = await self.llm.chat(messages)
-                except ToolError as e:
-                    await emit({"type": "final", "text": f"❌ {e}"})
-                    return {"final": str(e), "steps": steps}
-                except Exception as e:
-                    await emit({"type": "final", "text": f"❌ Lỗi LLM: {e}"})
-                    return {"final": str(e), "steps": steps}
-                    
+        seen, steps, transcript = {}, 0, []
+        for steps in range(1, self.cfg.max_agent_steps + 1):
+            try:
+                reply = await self.llm.chat(messages)
+            except ToolError as e:
+                await emit({"type": "final", "text": f"❌ {e}"})
+                return {"final": str(e), "steps": steps}
+            except Exception as e:
+                await emit({"type": "final", "text": f"❌ Lỗi LLM: {e}"})
+                return {"final": str(e), "steps": steps}
+
             obj = extract_json_object(reply)
             if obj is None:
-                    # Nếu LLM trả text rác, bắt nó thử lại
-                    messages.append({"role": "assistant", "content": reply})
-                    messages.append({"role": "user", "content": "LỖI: Bạn phải trả về JSON hợp lệ theo đúng định dạng. Hãy thử lại."})
-                    continue
-                await emit({"type": "final", "text": reply.strip() or "Lỗi JSON"}); return {"final": reply.strip(), "steps": steps}
+                messages.append({"role": "assistant", "content": reply})
+                messages.append({"role": "user", "content": "LỖI: Bạn phải trả về JSON hợp lệ theo đúng định dạng. Hãy thử lại."})
+                continue
 
             thought = str(obj.get("thought") or "").strip()
-            if thought: await emit({"type": "thought", "text": thought})
+            if thought: 
+                await emit({"type": "thought", "text": thought})
 
             if "final" in obj:
                 final = str(obj.get("final") or "").strip()
-                await emit({"type": "final", "text": final}); return {"final": final, "steps": steps}
+                await emit({"type": "final", "text": final})
+                return {"final": final, "steps": steps}
 
             tool, args = obj.get("tool"), obj.get("args") or {}
             if not tool:
-                                        tool, args = obj.get("tool"), obj.get("args") or {}
-            if not tool:
-                await emit({"type": "final", "text": reply.strip()}); return {"final": reply.strip(), "steps": steps}
+                await emit({"type": "final", "text": reply.strip()})
+                return {"final": reply.strip(), "steps": steps}
 
             sig = json.dumps({"tool": tool, "args": args}, ensure_ascii=False, sort_keys=True)
             seen[sig] = seen.get(sig, 0) + 1
             if seen[sig] > 2:
                 note = f"Lặp lại tool {tool} 3 lần — dừng."
-                await emit({"type": "final", "text": note}); return {"final": note, "steps": steps}
+                await emit({"type": "final", "text": note})
+                return {"final": note, "steps": steps}
 
             await emit({"type": "tool", "name": str(tool), "args": args})
             messages.append({"role": "assistant", "content": json.dumps(obj, ensure_ascii=False)})
+            
             try:
                 result = await self.toolbox.dispatch(str(tool), args)
                 status = "ok"
             except Exception as exc:
-                result = f"ERROR: {exc}"; status = "error"
+                result = f"ERROR: {exc}"
+                status = "error"
+                
             await emit({"type": "result", "name": str(tool), "status": status, "text": result})
             messages.append({"role": "user", "content": f"TOOL_RESULT[{tool}] ({status}):\n{result}"})
             transcript.append(f"{tool}({args}) -> {status}: {result[:200]}")
