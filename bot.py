@@ -1,7 +1,7 @@
 # ============================================================
 # THE ORIGIN V89 - SERVER BYPASS ULTIMATE (FULL A-Z)
 # Tác giả: He & P
-# Bao gồm: 7 patch fix gốc + 5 patch RAG skill learning
+# Bao gồm: Patch gốc + RAG Skill + Pack Fix + Direct Integrate Main
 # ============================================================
 
 import os
@@ -116,11 +116,9 @@ class UserLockMiddleware(BaseMiddleware):
                 return await handler(event, data)
         return await handler(event, data)
 
-# Patch 7: outer_middleware để whitelist chặn trước FSM injection
 dp.message.outer_middleware(WhitelistMiddleware())
 dp.message.middleware(UserLockMiddleware())
 
-# Patch RAG: thêm skill_col collection
 try:
     chroma_client = chromadb.PersistentClient(path="./chroma_db")
     memory_col = chroma_client.get_or_create_collection(
@@ -156,17 +154,12 @@ def save_skill_chunk(user_id: int, repo: str, path: str, chunk: str, idx: int):
         skill_col.add(
             ids=[safe_id],
             documents=[chunk],
-            metadatas=[{
-                "user_id": user_id,
-                "repo": repo,
-                "path": path
-            }]
+            metadatas=[{"user_id": user_id, "repo": repo, "path": path}]
         )
-    except Exception as e:
-        print(f"[-] Skill save err: {e}")
+    except Exception:
+        pass
 
 def ingest_skill_repo(user_id: int, repo: str, branch: str = "main", chunk_size: int = 800):
-    """Fetch toàn bộ SKILL.md từ GitHub, chunk, embed vào ChromaDB. Không lưu file .md xuống đĩa."""
     if not skill_col:
         return 0, "ChromaDB tắt."
 
@@ -189,11 +182,7 @@ def ingest_skill_repo(user_id: int, repo: str, branch: str = "main", chunk_size:
     except Exception as e:
         return 0, f"Fetch tree lỗi: {str(e)[:100]}"
 
-    skill_files = [
-        item["path"] for item in tree
-        if item["type"] == "blob" and item["path"].endswith("SKILL.md")
-    ]
-
+    skill_files = [item["path"] for item in tree if item["type"] == "blob" and item["path"].endswith("SKILL.md")]
     if not skill_files:
         return 0, "Không có SKILL.md nào trong repo."
 
@@ -240,7 +229,7 @@ def search_memory(user_id: int, query: str, k=3, k_skills=4) -> str:
             r = memory_col.query(query_texts=[query], n_results=k, where={"user_id": user_id})
             if r and r["documents"] and len(r["documents"][0]) > 0:
                 parts.extend(r["documents"][0])
-        except:
+        except Exception:
             pass
 
     if skill_col:
@@ -251,7 +240,7 @@ def search_memory(user_id: int, query: str, k=3, k_skills=4) -> str:
                     repo = meta.get("repo", "?")
                     path = meta.get("path", "?")
                     parts.append(f"[SKILL {repo} :: {path}]\n{doc}")
-        except:
+        except Exception:
             pass
 
     return "\n\n---\n\n".join(parts)
@@ -354,7 +343,7 @@ def cleanup_user_file(user_id):
     if p and os.path.exists(p):
         try:
             os.remove(p)
-        except:
+        except Exception:
             pass
 
 def don_rac():
@@ -375,9 +364,9 @@ def don_rac():
                         if now - os.path.getmtime(p) > 1800:
                             try:
                                 os.remove(p)
-                            except:
+                            except Exception:
                                 pass
-        except:
+        except Exception:
             pass
         time.sleep(300)
 
@@ -831,7 +820,6 @@ async def agentic_chat(message: Message, user_id: int, text: str):
 # [8] MEDIA PIPELINE
 # ============================================================
 def _vision(image_bytes, mime, prompt):
-    # Vision dùng gemini-3.1-pro-preview (Pro, đọc ảnh tốt nhất)
     if not GEMINI_KEY:
         return "GEMINI_API_KEY required."
     b64 = base64.b64encode(image_bytes).decode()
@@ -885,7 +873,7 @@ def _gen_image(prompt):
     return None
 
 # ============================================================
-# [9] GITHUB & PACKAGING
+# [9] GITHUB & PACKAGING & INTEGRATE
 # ============================================================
 def _clone(repo, target):
     try:
@@ -896,7 +884,7 @@ def _clone(repo, target):
             env["GIT_CONFIG_KEY_0"] = "http.extraheader"
             env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {auth}"
         subprocess.run(
-            ["git", "clone", "--depth=1", repo, target],
+            ["git", "clone", repo, target],
             check=True, capture_output=True, text=True, timeout=300, env=env
         )
         return True
@@ -1025,6 +1013,147 @@ jobs:
         await asyncio.sleep(15)
     await message.edit_text("⚠️ Timeout.")
 
+def integrate_repo_direct(user_id: int, repo_url: str, instructions: str) -> tuple:
+    m = re.match(r"https?://github\.com/([^/]+)/([^/\.]+)", repo_url)
+    if not m:
+        return None, "URL không phải GitHub repo hợp lệ."
+    owner, repo_name = m.group(1), m.group(2)
+    repo_full = f"{owner}/{repo_name}"
+
+    tmp = f"/tmp/integ_{user_id}_{int(time.time())}"
+    if os.path.exists(tmp):
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    if not _clone(repo_url, tmp):
+        return None, "Clone failed. Repo private? Cần GITHUB_TOKEN đúng scope."
+
+    try:
+        r = subprocess.run(["git", "branch", "-r"], cwd=tmp, capture_output=True, text=True, timeout=10)
+        branches = r.stdout
+        base = "main" if "origin/main" in branches else "master"
+    except Exception:
+        base = "main"
+
+    try:
+        ctx = search_memory(user_id, instructions, 3, 10)
+    except Exception:
+        ctx = ""
+
+    if not ctx.strip():
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None, "Memory rỗng. Gửi file code (zip) trước rồi mới integrate."
+
+    repo_files = []
+    for root, dirs, files in os.walk(tmp):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__", ".venv", "dist", "build")]
+        for f in files:
+            if f.endswith(('.py','.js','.ts','.tsx','.jsx','.go','.rs','.java','.kt','.swift','.m','.h','.c','.cpp','.md','.json','.yml','.yaml','.toml')):
+                rel = os.path.relpath(os.path.join(root, f), tmp)
+                repo_files.append(rel)
+                if len(repo_files) >= 100:
+                    break
+        if len(repo_files) >= 100:
+            break
+
+    format_prompt = (
+        f"BẠN LÀ BOT TÍCH HỢP CODE. Đây là repo `{repo_full}` trên branch `{base}`.\n\n"
+        f"CẤU TRÚC REPO (một phần):\n" + "\n".join(repo_files) + "\n\n"
+        f"CODE TỪ MEMORY (nguồn tích hợp):\n{ctx[:20000]}\n\n"
+        f"YÊU CẦU TÍCH HỢP: {instructions}\n\n"
+        "QUY TẮC BẮT BUỘC:\n"
+        "1. Trả về CHÍNH XÁC format sau, KHÔNG giải thích, KHÔNG chào hỏi:\n\n"
+        "<<<FILE:path/relative/to/repo_root>>>\n"
+        "nội dung file đầy đủ, sẵn sàng commit\n"
+        "<<<END FILE>>>\n\n"
+        "2. Path PHẢI là đường dẫn tương đối từ root repo (VD: `src/main.py`).\n"
+        "3. Nếu sửa file có sẵn → xuất lại TOÀN BỘ nội dung file.\n"
+        "4. Nếu tạo file mới → đặt path rõ ràng theo cấu trúc repo hiện có.\n"
+        "5. Nếu file cần xóa → thêm `<<<DELETE:path>>>`.\n"
+        "6. Chỉ output các block. KHÔNG markdown code fence.\n"
+        "7. Code phải chạy được, đủ imports, không placeholder."
+    )
+
+    ai = call_ai_sync(format_prompt, True)
+    if ai.startswith("ERROR:"):
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None, ai
+
+    changed_files = 0
+    deleted_files = 0
+
+    if "<<<FILE:" in ai:
+        for pt in ai.split("<<<FILE:")[1:]:
+            try:
+                h, c = pt.split(">>>", 1)
+                rel_path = h.strip().replace("\n", "").replace("`", "").strip()
+                content = c.split("<<<END FILE>>>")[0].strip()
+
+                if content.startswith("```"):
+                    content = "\n".join(content.split("\n")[1:])
+                if content.endswith("```"):
+                    content = "\n".join(content.split("\n")[:-1])
+
+                full = os.path.normpath(os.path.join(tmp, rel_path))
+                if not full.startswith(os.path.normpath(tmp)):
+                    continue
+
+                os.makedirs(os.path.dirname(full), exist_ok=True) if os.path.dirname(full) else None
+                with open(full, "w", encoding="utf-8") as f:
+                    f.write(content.strip() + "\n")
+                changed_files += 1
+            except Exception:
+                pass
+
+    for match in re.findall(r"<<<DELETE:([^>]+)>>>", ai):
+        rel_path = match.strip()
+        full = os.path.normpath(os.path.join(tmp, rel_path))
+        if full.startswith(os.path.normpath(tmp)) and os.path.exists(full):
+            try:
+                os.remove(full)
+                deleted_files += 1
+            except Exception:
+                pass
+
+    if changed_files == 0 and deleted_files == 0:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None, f"AI không trả file nào. Output: {ai[:300]}"
+
+    # PUSH THẲNG MAIN
+    try:
+        env = os.environ.copy()
+        if GITHUB_TOKEN:
+            auth = base64.b64encode(f"x-access-token:{GITHUB_TOKEN}".encode()).decode()
+            env["GIT_CONFIG_COUNT"] = "1"
+            env["GIT_CONFIG_KEY_0"] = "http.extraheader"
+            env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {auth}"
+
+        subprocess.run(["git", "config", "user.email", "bot@tienDatAI.local"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "TienDatBot"], cwd=tmp, check=True, capture_output=True)
+        subprocess.run(["git", "add", "-A"], cwd=tmp, check=True, capture_output=True, env=env)
+
+        r = subprocess.run(["git", "commit", "-m", f"feat(bot): {instructions[:50]}"], cwd=tmp, capture_output=True, text=True, env=env)
+        if r.returncode != 0 and "nothing to commit" not in (r.stdout + r.stderr):
+            shutil.rmtree(tmp, ignore_errors=True)
+            return None, f"Commit failed: {r.stderr[:200]}"
+
+        r = subprocess.run(["git", "push", "origin", base], cwd=tmp, capture_output=True, text=True, env=env)
+        if r.returncode != 0:
+            shutil.rmtree(tmp, ignore_errors=True)
+            return None, f"Push failed: {r.stderr[:300]}"
+    except Exception as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None, f"Git err: {str(e)[:200]}"
+
+    shutil.rmtree(tmp, ignore_errors=True)
+
+    # Lấy commit hash cuối cùng để tạo link
+    try:
+        commit_hash = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp, text=True).strip()[:7]
+    except Exception:
+        commit_hash = base
+
+    return f"https://github.com/{repo_full}/commits/{base}", f"✅ Đã push thẳng lên `{base}` ({changed_files} sửa, {deleted_files} xoá)."
+
 # ============================================================
 # [10] FSM STATES
 # ============================================================
@@ -1042,6 +1171,10 @@ class FridaGenState(StatesGroup):
 
 class JsonSpoofState(StatesGroup):
     keyword = State()
+
+class IntegrateState(StatesGroup):
+    repo_url = State()
+    instructions = State()
 
 # ============================================================
 # [11] TELEGRAM HANDLERS
@@ -1123,9 +1256,6 @@ async def cmd_imagine(m: Message):
     else:
         await msg.edit_text("❌ image failed.")
 
-# ------------------------------------------------------------
-# SKILL RAG COMMANDS
-# ------------------------------------------------------------
 @dp.message(Command("learn_repo"))
 async def cmd_learn_repo(m: Message):
     args = m.text.replace("/learn_repo", "").strip()
@@ -1187,9 +1317,6 @@ async def cmd_list_skills(m: Message):
     except Exception as e:
         await m.reply(f"❌ {str(e)[:200]}")
 
-# ------------------------------------------------------------
-# SKILL FILE (old /pull_skill — giữ lại cho ai muốn .md cục bộ)
-# ------------------------------------------------------------
 @dp.message(Command("pull_skill"))
 async def cmd_pull_skill(m: Message):
     args = m.text.replace("/pull_skill", "").strip()
@@ -1207,7 +1334,7 @@ async def cmd_pull_skill(m: Message):
                     with open(os.path.join(sk_path, "SKILL.md"), "w", encoding="utf-8") as fp:
                         fp.write(r.text)
                     return await status.edit_text(f"✅ Nạp skill `{sk_name}` thành công.")
-            except:
+            except Exception:
                 pass
     await status.edit_text("❌ Không tìm thấy SKILL.md/README.md.")
 
@@ -1425,41 +1552,138 @@ async def cmd_frida(m: Message):
 
 @dp.message(Command("pack"))
 async def cmd_pack(m: Message):
-    p = m.text.replace("/pack","").strip().split(maxsplit=1)
+    p = m.text.replace("/pack","").strip()
     if not p:
         return await m.reply("use: `/pack <yêu cầu>`")
-    prm = p[-1]
-    s = await m.reply("⏳ AI analyzing...")
-    ai = await asyncio.to_thread(call_ai_sync, prm, True)
+
+    s = await m.reply("🧠 Đang đọc memory...")
+    try:
+        ctx = await asyncio.to_thread(search_memory, m.from_user.id, p, 3, 8)
+    except Exception:
+        ctx = ""
+
+    if not ctx.strip():
+        return await s.edit_text("⚠️ Memory rỗng. Gửi file code (zip) vào bot trước rồi mới `/pack`.")
+
+    await s.edit_text(f"🧠 Đã kéo {len(ctx)} ký tự từ memory. Đang gọi AI...")
+
+    format_prompt = (
+        f"NGỮ CẢNH CODE (từ memory):\n{ctx[:25000]}\n\n"
+        f"YÊU CẦU: {p}\n\n"
+        "QUY TẮC BẮT BUỘC — trả về CHÍNH XÁC format sau, KHÔNG giải thích, KHÔNG chào hỏi, KHÔNG dùng markdown fence:\n\n"
+        "<<<FILE:path/to/file.ext>>>\n"
+        "nội dung file đầy đủ\n"
+        "<<<END FILE>>>\n\n"
+        "Nếu nhiều file, lặp lại block cho từng file. "
+        "Nếu cần sửa file có sẵn, xuất lại TOÀN BỘ nội dung file đó. "
+        "Nếu tạo file mới, đặt tên rõ ràng. "
+        "Chỉ output các block FILE, không thêm gì khác."
+    )
+
+    ai = await asyncio.to_thread(call_ai_sync, format_prompt, True)
     if ai.startswith("ERROR:"):
         return await s.edit_text(f"❌ {ai}")
+
     files = {}
+
     if "<<<FILE:" in ai:
         for pt in ai.split("<<<FILE:")[1:]:
             try:
                 h, c = pt.split(">>>", 1)
-                n = h.strip()
+                n = h.strip().replace("\n", "").replace("`", "")
                 code = c.split("<<<END FILE>>>")[0].strip()
                 if code.startswith("```"):
                     code = "\n".join(code.split("\n")[1:])
                 if code.endswith("```"):
                     code = "\n".join(code.split("\n")[:-1])
-                files[n] = code
-            except:
+                files[n] = code.strip()
+            except Exception:
                 pass
+
     if not files:
-        cb = re.findall(r"```(?:[a-zA-Z0-9]+)?\n(.*?)```", ai, re.DOTALL)
-        if cb:
-            files["main.txt"] = "\n".join(cb)
-        else:
-            return await s.edit_text(f"❌ AI sai format.")
+        pattern_named = re.findall(r"```[a-zA-Z0-9_+-]*\s+([\w./\-]+)\s*\n(.*?)```", ai, re.DOTALL)
+        for name, code in pattern_named:
+            files[name.strip()] = code.strip()
+
+    if not files:
+        pattern_plain = re.findall(r"```(?:[a-zA-Z0-9_+-]+)?\s*\n(.*?)```", ai, re.DOTALL)
+        for i, code in enumerate(pattern_plain, 1):
+            files[f"file_{i}.txt"] = code.strip()
+
+    if not files and ai.strip():
+        files["output.txt"] = ai.strip()
+
+    if not files:
+        return await s.edit_text(f"❌ AI trả rỗng.\n\nAI nói: {ai[:500]}")
+
     out = f"pack_{m.from_user.id}.zip"
     with zipfile.ZipFile(out, "w") as z:
         for n, c in files.items():
-            z.writestr(n, c)
-    await s.edit_text(f"✅ Done.")
+            safe = n.replace("..", "_").lstrip("/")
+            z.writestr(safe, c)
+
+    await s.edit_text(f"✅ Đã đóng {len(files)} file.")
     await send_file_smart(m, out)
     os.remove(out)
+
+# ------------------------------------------------------------
+# INTEGRATE (PUSH THẲNG MAIN)
+# ------------------------------------------------------------
+@dp.message(Command("integrate"))
+async def cmd_integrate(m: Message, state: FSMContext):
+    args = m.text.replace("/integrate", "").strip()
+    if not args:
+        await state.set_state(IntegrateState.repo_url)
+        return await m.reply("🔗 Gửi link GitHub repo (VD: `https://github.com/owner/repo`):\nGõ `/cancel` để hủy.")
+
+    parts = args.split(maxsplit=1)
+    repo_url = parts[0]
+    instructions = parts[1] if len(parts) > 1 else ""
+
+    if not instructions:
+        await state.update_data(repo_url=repo_url)
+        await state.set_state(IntegrateState.instructions)
+        return await m.reply(f"📝 Repo: `{repo_url}`\n\nNhập yêu cầu tích hợp:\nGõ `/cancel` để hủy.")
+
+    await _run_integrate(m, repo_url, instructions)
+
+@dp.message(IntegrateState.repo_url)
+async def get_integrate_url(m: Message, state: FSMContext):
+    url = m.text.strip()
+    if not re.match(r"https?://github\.com/", url):
+        return await m.reply("❌ Không phải link GitHub. Thử lại:")
+    await state.update_data(repo_url=url)
+    await state.set_state(IntegrateState.instructions)
+    await m.reply("📝 Nhập yêu cầu tích hợp:")
+
+@dp.message(IntegrateState.instructions)
+async def get_integrate_instructions(m: Message, state: FSMContext):
+    d = await state.get_data()
+    await state.clear()
+    await _run_integrate(m, d["repo_url"], m.text.strip())
+
+async def _run_integrate(m: Message, repo_url: str, instructions: str):
+    if not GITHUB_TOKEN:
+        return await m.reply("❌ Cần GITHUB_TOKEN. Set env trước.")
+
+    s = await m.reply(
+        f"🔨 Đang tích hợp...\n"
+        f"📦 Repo: `{repo_url}`\n"
+        f"📝 Yêu cầu: {instructions[:100]}\n\n"
+        f"(clone + AI + push thẳng main, có thể 60-120s)"
+    )
+
+    pr_url, log = await asyncio.to_thread(
+        integrate_repo_direct, m.from_user.id, repo_url, instructions
+    )
+
+    if not pr_url:
+        return await s.edit_text(f"❌ {log}")
+
+    await s.edit_text(
+        f"{log}\n\n"
+        f"🔗 **Xem commit:**\n{pr_url}"
+    )
 
 @dp.message(F.photo)
 async def handle_photo(m: Message):
@@ -1558,6 +1782,7 @@ async def main():
         BotCommand(command="models", description="🤖 Danh sách AI"),
         BotCommand(command="mode", description="🎭 Đổi mode AI"),
         BotCommand(command="cancel", description="🛑 Hủy lệnh đang chờ"),
+        BotCommand(command="integrate", description="🔨 Tích hợp code trực tiếp vào GitHub"),
         BotCommand(command="learn_repo", description="📚 Học skill từ GitHub repo"),
         BotCommand(command="list_skills", description="📋 Xem skills đã học"),
         BotCommand(command="forget_repo", description="🗑️ Quên skill của repo"),
