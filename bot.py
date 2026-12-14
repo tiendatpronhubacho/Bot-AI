@@ -1132,6 +1132,26 @@ TOOLS:
 def extract_json_object(text: str) -> Optional[Dict[str, Any]]:
     if not text: return None
     cleaned = text.strip()
+    
+    # 1. Xử lý nếu LLM trả về định dạng DSML của DeepSeek
+    if "<|DSML|" in cleaned or "<invoke" in cleaned:
+        import re
+        # Trích xuất tên tool
+        tool_match = re.search(r'name="tool"[^>]*>(.*?)<', cleaned, re.DOTALL)
+        if not tool_match:
+            tool_match = re.search(r'invoke name="(.*?)"', cleaned)
+        tool = tool_match.group(1).strip() if tool_match else "unknown"
+        
+        # Trích xuất args (JSON)
+        args_match = re.search(r'name="args"[^>]*>(.*?)<', cleaned, re.DOTALL)
+        args = {}
+        if args_match:
+            with contextlib.suppress(json.JSONDecodeError):
+                args = json.loads(args_match.group(1).strip())
+                
+        return {"thought": "Gọi tool tự động", "tool": tool, "args": args}
+
+    # 2. Xử lý JSON thông thường
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```[a-zA-Z]*\s*", "", cleaned); cleaned = re.sub(r"\s*```$", "", cleaned).strip()
     with contextlib.suppress(json.JSONDecodeError):
