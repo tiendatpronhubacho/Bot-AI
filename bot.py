@@ -1541,9 +1541,15 @@ class AgenticCore:
                 result = f"ERROR: {exc}"
                 status = "error"
                 
-            await emit({"type": "result", "name": str(tool), "status": status, "text": result})
+                        await emit({"type": "result", "name": str(tool), "status": status, "text": result})
             messages.append({"role": "user", "content": f"TOOL_RESULT[{tool}] ({status}):\n{result}"})
-            transcript.append(f"{tool}({args}) -> {status}: {result[:200]}")
+            transcript.append(f"{tool}({args}) -> {status}: {result[:200]}") # <--- DÒNG NÀY ĐÂY
+
+            # --- CHÈN ĐOẠN NÀY NGAY BÊN DƯỚI ---
+            if len(messages) > 25:
+                messages = [messages[0]] + messages[-15:]
+                log.info("Đã cắt tỉa ký ức để tránh tràn token.")
+            # ------------------------------------
 
         final = f"Đã chạm giới hạn {self.cfg.max_agent_steps} bước.\n" + "\n".join(transcript[-6:])
         await emit({"type": "final", "text": final})
