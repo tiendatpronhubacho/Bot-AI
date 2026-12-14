@@ -104,14 +104,15 @@ GEMINI_KEY     = clean_key(os.getenv("GEMINI_API_KEY"))
 GROQ_KEY       = clean_key(os.getenv("GROQ_API_KEY"))
 OPENROUTER_KEY = clean_key(os.getenv("OPENROUTER_KEY"))
 NVIDIA_KEY = clean_key(os.getenv("NVIDIA_KEY") or os.getenv("NVIDIA_API_KEY"))
-NVIDIA_BASE_URL = clean_key(os.getenv("NVIDIA_BASE_URL") or "https://apijailbreak.wispbyte.app/v1")
-NVIDIA_MODEL = clean_key(os.getenv("NVIDIA_MODEL") or "deepseek-v4.1-flash")
+NVIDIA_BASE_URL = clean_key(os.getenv("NVIDIA_BASE_URL") or "https://integrate.api.nvidia.com/v1")
+NVIDIA_MODEL = clean_key(os.getenv("NVIDIA_MODEL") or "moonshotai/kimi-k3.1-pro")
 HUGGINGFACE_KEY = clean_key(os.getenv("HUGGINGFACE_KEY"))
 DEEPSEEK_KEY   = clean_key(os.getenv("DEEPSEEK_KEY"))
 DEEPINFRA_KEY  = clean_key(os.getenv("DEEPINFRA_KEY"))
 DEEPSEEK_FLASH_KEY = clean_key(os.getenv("DEEPSEEK_FLASH_KEY"))
 CLOUDFLARE_ACCOUNT_ID = clean_key(os.getenv("CF_ACCOUNT_ID"))
 CLOUDFLARE_API_TOKEN  = clean_key(os.getenv("CF_API_TOKEN"))
+CLOUDFLARE_MODEL  = clean_key(os.getenv("CF_MODEL") or "@cf/qwen/qwen3.8-27b")
 AGNES_KEY      = clean_key(os.getenv("AGNES_KEY"))
 AGNES_BASE_URL = clean_key(os.getenv("AGNES_BASE_URL") or "https://apihub.agnes-ai.com/v1")
 AGNES_MODEL    = clean_key(os.getenv("AGNES_MODEL") or "agnes-2.5-pro-alpha")
@@ -987,20 +988,27 @@ def mod_frida(ipa: str, uid: int):
 def get_providers():
     p = []
     
-    # 1. NVIDIA (Ưu tiên số 1 - DeepSeek v4, hàng Tàu ít từ chối)
-        # 1. NVIDIA (Ưu tiên số 1 - DeepSeek v4)
-        # 1. NVIDIA (DeepSeek v4 từ API Jailbreak)
-    if NVIDIA_KEY: 
-        nv_url = os.getenv("NVIDIA_BASE_URL", "https://apijailbreak.wispbyte.app/v1")
-        nv_model = os.getenv("NVIDIA_MODEL", "deepseek-v4.1-flash")
+    # 1. Cloudflare (Qwen 3.8 27B - Siêu ổn định, Official API)
+    if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN: 
         p.append({
-            "name": "NVIDIA-DeepSeek", 
+            "name": "Cloudflare-Qwen", 
+            "url": f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions", 
+            "key": CLOUDFLARE_API_TOKEN, 
+            "model": "@cf/qwen/qwen3.8-27b"
+        })
+
+    # 2. NVIDIA (Kimi k3.1 pro - Dự phòng)
+    if NVIDIA_KEY: 
+        nv_url = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
+        nv_model = os.getenv("NVIDIA_MODEL", "moonshotai/kimi-k3.1-pro")
+        p.append({
+            "name": "NVIDIA-Kimi", 
             "url": nv_url.rstrip("/") + "/chat/completions", 
             "key": NVIDIA_KEY, 
             "model": nv_model
         })
 
-    # 2. GROQ (Dự phòng 1 - Nhanh, nhưng thỉnh thoảng bị từ chối)
+    # 3. GROQ (Dự phòng)
     GROQ_KEY = clean_key(os.getenv("GROQ_API_KEY"))
     if GROQ_KEY:
         groq_url = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
@@ -1012,22 +1020,13 @@ def get_providers():
             "model": groq_model
         })
     
-    # 3. Agnes
+    # 4. Agnes
     if AGNES_KEY: 
         p.append({
             "name": "Agnes", 
             "url": "https://apihub.agnes-ai.com/v1/chat/completions", 
             "key": AGNES_KEY, 
             "model": "agnes-2.5-flash"
-        })
-
-    # 4. Cloudflare
-    if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN: 
-        p.append({
-            "name": "Cloudflare", 
-            "url": f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions", 
-            "key": CLOUDFLARE_API_TOKEN, 
-            "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
         })
 
     # 5. Gemini
