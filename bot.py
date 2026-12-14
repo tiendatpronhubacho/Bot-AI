@@ -2643,22 +2643,38 @@ async def cmd_test_api(message: Message) -> None:
     providers = get_providers()
     if not providers:
         return await send_html(message.chat.id, "Không có key nào để test.")
-    status = await bot.send_message(message.chat.id, "⏳ Đang ping từng provider…")
-    results: List[str] = []
-    for p in providers:
-        try:
-            async with httpx.AsyncClient(timeout=20) as client:
-                resp = await client.post(
-                    p.url,
-                    headers={"Authorization": f"Bearer {p.key}", "Content-Type": "application/json"},
-                    json={"model": p.model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 4},
-                )
-            results.append(f"{'✅' if resp.status_code == 200 else '❌'} {p.name}: HTTP {resp.status_code}")
-        except Exception as exc:  # noqa: BLE001
-            results.append(f"❌ {p.name}: {type(exc).__name__}")
-    with contextlib.suppress(Exception):
-        await bot.edit_message_text(message.chat.id, status.message_id, "\n".join(results))
+    status = await bot.send_message(message.chat.id, f"⏳ Đang ping {len(providers)} provider (song song, timeout 6s)…")
+    results: List[str] = [""] * len(providers)
 
+    def _ping(p) -> str:
+        try:
+            r = requests.post(
+                p.url,
+                headers={"Authorization": f"Bearer {p.key}", "Content-Type": "application/json"},
+                json={"model": p.model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 4},
+                timeout=6,
+            )
+            mark = "✅" if r.status_code == 200 else "❌"
+            body = ""
+            if r.status_code != 200:
+                body = " — " + (r.text or "")[:80].replace("\n", " ")
+            return f"{mark} {p.name}: HTTP {r.status_code}{body}"
+        except Exception as exc:  # noqa: BLE001
+            return f"❌ {p.name}: {type(exc).__name__}"
+
+    async def _one(idx: int, p) -> None:
+        results[idx] = await asyncio.to_thread(_ping, p)
+        with contextlib.suppress(Exception):
+            await bot.edit_message_text(
+                message.chat.id, status.message_id,
+                "\n".join(x for x in results if x) or "…",
+            )
+
+    await asyncio.gather(*[_one(i, p) for i, p in enumerate(providers)])
+    with contextlib.suppress(Exception):
+        await bot.edit_message_text(
+            message.chat.id, status.message_id, "\n".join(results), disable_web_page_preview=True
+        )
 
 # ── menu builder ─────────────────────────────────────────────────────────────
 @dp.message(Command("menu"))
