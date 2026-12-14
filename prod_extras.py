@@ -176,10 +176,16 @@ def install_http_retry() -> None:
         import httpx
         orig = httpx.AsyncClient.request
         async def patched(self, method, url, *a, **kw):
+            try:
+                t = self.timeout
+                tv = float(getattr(t, "read", t) if t is not None else 0) or 0.0
+            except Exception:
+                tv = 0.0
+            short_timeout = 0 < tv < 60
             r = None
             for i in range(4):
                 r = await orig(self, method, url, *a, **kw)
-                if r.status_code in (429, 503) and i < 3:
+                if r.status_code in (429, 503) and i < 3 and not short_timeout:
                     d = delays[min(i, 2)]
                     log.warning("httpx %s -> %s, sleep %ss", url, r.status_code, d)
                     await asyncio.sleep(d)
