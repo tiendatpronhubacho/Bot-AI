@@ -14,4 +14,4 @@ COPY . .
 RUN mkdir -p /app/workspace
 
 ENV WORKSPACE=/app/workspace PORT=8080 PYTHONUNBUFFERED=1
-CMD ["python", "bot.py"]
+CMD ["python", "start.py"]
