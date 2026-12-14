@@ -150,7 +150,7 @@ class Config:
     admin_ids: set[int] = field(default_factory=lambda: ALLOWED_USERS)
     max_agent_steps: int = field(default_factory=lambda: _env_int("MAX_AGENT_STEPS", 30))
     shell_timeout: int = field(default_factory=lambda: _env_int("SHELL_TIMEOUT", 120))
-    max_tool_output: int = field(default_factory=lambda: _env_int("MAX_TOOL_OUTPUT", 6000))
+    max_tool_output: int = field(default_factory=lambda: _env_int("MAX_TOOL_OUTPUT", 2000))
     llm_timeout: int = field(default_factory=lambda: _env_int("LLM_TIMEOUT", 180))
     rate_window: float = 1.5
     workspace: Path = field(default_factory=lambda: _DEFAULT_WS)
