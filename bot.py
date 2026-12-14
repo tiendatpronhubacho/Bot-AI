@@ -3891,6 +3891,14 @@ def set_mode(user_id: int, mode: str) -> None:
 # 26.6  LEGACY REVERSE IPA — crack_static / inject_frida / patch_key / extract_api
 # ═══════════════════════════════════════════════════════════════════════════════
 def _ipa_unpack_to(ipa: Path, dest: Path) -> Tuple[Path, Optional[Path], Optional[Path]]:
+    ipa = Path(ipa)
+    # UPLOADS có thể đã bị đổi thành file binary sau /unpack → tự lấy .ipa mới nhất
+    if not ipa.exists() or not zipfile.is_zipfile(ipa):
+        all_ipas = sorted((BASE / "users").rglob("*.ipa"),
+                          key=lambda p: p.stat().st_mtime, reverse=True)
+        if not all_ipas:
+            raise V89Error("không tìm thấy file .ipa nào trong workspace — gửi lại .ipa")
+        ipa = all_ipas[0]
     dest.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(ipa) as zf:
         zf.extractall(dest)
