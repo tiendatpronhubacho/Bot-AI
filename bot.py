@@ -1560,7 +1560,7 @@ class AgenticCore:
                 result = f"ERROR: {exc}"
                 status = "error"
                 
-                        await emit({"type": "result", "name": str(tool), "status": status, "text": result})
+                await emit({"type": "result", "name": str(tool), "status": status, "text": result})
             messages.append({"role": "user", "content": f"TOOL_RESULT[{tool}] ({status}):\n{result}"})
             transcript.append(f"{tool}({args}) -> {status}: {result[:200]}") # <--- DÒNG NÀY ĐÂY
 
