@@ -6865,9 +6865,13 @@ class ToolBox41:
     def t_vip_decrypt_capture(self, a: Dict[str, Any]) -> str:
         if _vip is None:
             return "❌ thiếu module rekit_vip.py"
-        p = Path(str(a.get("path") or ""))
-        if not p.is_absolute():
-            p = user_dir(self.user_id) / p
+        raw = str(a.get("path") or "").strip()
+        if not raw:
+            return "❌ thiếu 'path' (file capture jsonl)"
+        try:
+            p = self._resolve_path(raw)
+        except V89Error as exc:
+            return f"❌ {exc}"
         if not p.exists():
             return f"❌ không thấy file capture: {p}"
         keys = []
@@ -6904,7 +6908,13 @@ class ToolBox41:
     def t_vip_patch(self, a: Dict[str, Any]) -> str:
         if _vip is None:
             return "❌ thiếu module rekit_vip.py"
-        p = Path(str(a.get("path") or ""))
+        raw = str(a.get("path") or "").strip()
+        if not raw:
+            return "❌ thiếu 'path'"
+        try:
+            p = self._resolve_path(raw)
+        except V89Error as exc:
+            return f"❌ {exc}"
         if not p.exists():
             return f"❌ không thấy file: {p}"
         patches = a.get("patches") or []
@@ -6926,10 +6936,14 @@ class ToolBox41:
     def catalog(self) -> str:
         return json.dumps(TOOL_SPECS, ensure_ascii=False, indent=1)
 
-    async def call(self, name: str, args: Dict[str, Any]) -> str:
+     async def call(self, name: str, args: Dict[str, Any]) -> str:
         handler = self.handlers.get(str(name or "").strip())
         if handler is None:
             return f"❌ tool '{name}' không tồn tại. Có: {', '.join(self.handlers)}"
+        try:
+            args = _sanitize_tool_args(args or {})
+        except V89Error as exc:
+            return f"❌ {exc}"
         try:
             if inspect.iscoroutinefunction(handler):
                 out = await handler(args or {})
@@ -6953,9 +6967,10 @@ class ToolBox41:
 
     def t_list_files(self, a: Dict[str, Any]) -> str:
         raw = str(a.get("path") or ".")
-        path = Path(raw)
-        if not path.is_absolute():
-            path = BASE / raw
+        try:
+            path = self._resolve_path(raw)
+        except V89Error as exc:
+            return f"❌ {exc}"
         if not path.exists():
             return f"❌ không tồn tại: {path}"
         if path.is_file():
@@ -6967,22 +6982,37 @@ class ToolBox41:
         return "\n".join(rows) or "(thư mục rỗng)"
 
     def t_search_symbol(self, a: Dict[str, Any]) -> str:
-        return search_symbols_in(Path(str(a.get("path") or "")), str(a.get("name") or ""),
+        try:
+            p = self._resolve_path(a.get("path"))
+        except V89Error as exc:
+            return f"❌ {exc}"
+        return search_symbols_in(p, str(a.get("name") or ""),
                                  bool(a.get("exact", False)), int(parse_int(a.get("limit", 20), 20)))
 
     async def t_file_info(self, a: Dict[str, Any]) -> str:
-        return await asyncio.to_thread(binary_info, Path(str(a.get("path") or "")))
+        try:
+            p = self._resolve_path(a.get("path"))
+        except V89Error as exc:
+            return f"❌ {exc}"
+        return await asyncio.to_thread(binary_info, p)
 
     async def t_apk_scan(self, a: Dict[str, Any]) -> str:
         raw = str(a.get("path") or "")
         path = Path(raw) if raw else (_current_file(self.user_id) or Path(""))
         if not path or not Path(path).exists():
             return "❌ chưa có file — gửi APK lên trước rồi truyền path"
+        try:
+            path = self._resolve_path(path)
+        except V89Error as exc:
+            return f"❌ {exc}"
         work = user_dir(self.user_id) / f"apk_{slugify(path.stem)}_{int(time.time())}"
         return await asyncio.to_thread(apk_scan, Path(path), work)
 
     def t_strings(self, a: Dict[str, Any]) -> str:
-        path = Path(str(a.get("path") or ""))
+        try:
+            path = self._resolve_path(a.get("path"))
+        except V89Error as exc:
+            return f"❌ {exc}"
         min_len = int(parse_int(a.get("min_len", 6), 6))
         limit = int(parse_int(a.get("limit", 200), 200))
         found = extract_strings(path.read_bytes(), min_len, limit)
@@ -6993,22 +7023,33 @@ class ToolBox41:
         return "\n".join(found) or "(không có chuỗi khớp)"
 
     def t_extract_keys(self, a: Dict[str, Any]) -> str:
-        path = Path(str(a.get("path") or ""))
+        try:
+            path = self._resolve_path(a.get("path"))
+        except V89Error as exc:
+            return f"❌ {exc}"
         return format_secrets(hunt_secrets(path.read_bytes()), path.name)
 
     def t_disassemble(self, a: Dict[str, Any]) -> str:
-        return disassemble_bytes(Path(str(a.get("path") or "")),
+        try:
+            p = self._resolve_path(a.get("path"))
+        except V89Error as exc:
+            return f"❌ {exc}"
+        return disassemble_bytes(p,
                                  int(parse_int(a.get("offset", 0))),
                                  int(parse_int(a.get("size", 96), 96)))
 
     def t_read_bytes(self, a: Dict[str, Any]) -> str:
-        path = Path(str(a.get("path") or ""))
+        try:
+            path = self._resolve_path(a.get("path"))
+        except V89Error as exc:
+            return f"❌ {exc}"
         off = int(parse_int(a.get("offset", 0)))
-        size = int(parse_int(a.get("size", 64), 64))
-        return hexdump(path.read_bytes()[off: off + size], base=off)
-
+      
     def t_patch_bytes(self, a: Dict[str, Any]) -> str:
-        path = Path(str(a.get("path") or ""))
+        try:
+            path = self._resolve_path(a.get("path"))
+        except V89Error as exc:
+            return f"❌ {exc}"
         raw = re.sub(r"[^0-9a-fA-F]", "", str(a.get("hex_bytes") or ""))
         if not raw or len(raw) % 2:
             return "❌ hex_bytes phải là chuỗi hex độ dài chẵn"
@@ -7023,15 +7064,20 @@ class ToolBox41:
         return f"hex={raw.hex()} ({len(raw)} bytes)"
 
     def t_unpack_ipa(self, a: Dict[str, Any]) -> str:
-        res = unpack_ipa(Path(str(a.get("path") or "")), user_dir(self.user_id) / "unpacked")
+        try:
+            p = self._resolve_path(a.get("path"))
+        except V89Error as exc:
+            return f"❌ {exc}"
+        res = unpack_ipa(p, user_dir(self.user_id) / "unpacked")
         return json.dumps({k: (str(v) if isinstance(v, Path) else v) for k, v in res.items()},
                           ensure_ascii=False)
 
     def t_zip_ipa(self, a: Dict[str, Any]) -> str:
-        folder = Path(str(a.get("folder_path") or ""))
-        target = Path(str(a.get("out_path") or ""))
-        if not target.is_absolute():
-            target = user_dir(self.user_id) / target
+        try:
+            folder = self._resolve_path(a.get("folder_path"))
+            target = self._resolve_path(a.get("out_path") or f"ipa_{int(time.time())}.ipa")
+        except V89Error as exc:
+            return f"❌ {exc}"
         if (folder / "Payload").exists():
             out = _ipa_rezip(folder, target)
         else:
@@ -7039,7 +7085,11 @@ class ToolBox41:
         return f"✅ {out} ({human_bytes(out.stat().st_size)})"
 
     def t_extract_api(self, a: Dict[str, Any]) -> str:
-        out, note = api_extract_from_ipa(Path(str(a.get("path") or "")),
+        try:
+            p = self._resolve_path(a.get("path"))
+        except V89Error as exc:
+            return f"❌ {exc}"
+        out, note = api_extract_from_ipa(p,
                                          user_dir(self.user_id) / "work")
         return f"{note}\n{out}" if out else note
 
@@ -7117,10 +7167,11 @@ class ToolBox41:
         return "✅ SOP xong, artifact đã gửi về chat."
 
     async def t_send_file(self, a: Dict[str, Any]) -> str:
-        path = Path(str(a.get("path") or ""))
-        if not path.is_absolute():
-            path = BASE / path
-        if not path.exists():
+        try:
+            path = self._resolve_path(a.get("path"))
+        except V89Error as exc:
+            return f"❌ {exc}"
+        if not path.exists() or not path.is_file():
             return f"❌ không tồn tại: {path}"
         ok = await send_doc(self.chat_id, path, f"📎 {path.name}")
         return f"✅ đã gửi {path.name} ({human_bytes(path.stat().st_size)})" if ok else "❌ gửi thất bại"
@@ -7138,8 +7189,14 @@ class ToolBox41:
     # ── 2.3 · mục 1: crack IPA + server key (chống crash) ─────────────────────
     def _resolve_ipa_arg(self, raw: Any) -> Optional[Path]:
         r = str(raw or "").strip()
-        p = Path(r) if r else (_current_file(self.user_id) or Path(""))
-        if not p or not str(p) or not Path(p).exists():
+        if r:
+            try:
+                p = self._resolve_path(r)
+            except V89Error:
+                return None
+        else:
+            p = _current_file(self.user_id) or Path("")
+        if not p or not str(p) or str(p) == "." or not Path(p).exists():
             return None
         return Path(p)
 
@@ -7210,10 +7267,18 @@ class ToolBox41:
     def t_srcpatch_list(self, a: Dict[str, Any]) -> str:
         if _srcpatch is None:
             return "❌ thiếu module srcpatch.py"
-        raw = str(a.get("path") or "").strip()
-        p = Path(raw) if raw else (_current_file(self.user_id) or Path(""))
-        if not p or not str(p) or not Path(p).exists():
-            return "❌ chưa có file zip — gửi file lên hoặc truyền path"
+                raw = str(a.get("path") or "").strip()
+        if raw:
+            try:
+                p = self._resolve_path(raw)
+            except V89Error as exc:
+                return f"❌ {exc}"
+        else:
+            p = _current_file(self.user_id)
+            if not p:
+                return "❌ chưa có file zip — gửi file lên hoặc truyền path"
+        if not p.exists():
+            return f"❌ không thấy: {p}"
         if not zipfile.is_zipfile(p):
             return f"❌ {p.name} không phải zip"
         return _srcpatch.structure_summary(Path(p))
@@ -7221,10 +7286,18 @@ class ToolBox41:
     async def t_srcpatch_zip(self, a: Dict[str, Any]) -> str:
         if _srcpatch is None:
             return "❌ thiếu module srcpatch.py"
-        raw = str(a.get("path") or "").strip()
-        p = Path(raw) if raw else (_current_file(self.user_id) or Path(""))
-        if not p or not str(p) or not Path(p).exists():
-            return "❌ chưa có file zip — gửi file lên hoặc truyền path"
+                raw = str(a.get("path") or "").strip()
+        if raw:
+            try:
+                p = self._resolve_path(raw)
+            except V89Error as exc:
+                return f"❌ {exc}"
+        else:
+            p = _current_file(self.user_id)
+            if not p:
+                return "❌ chưa có file zip — gửi file lên hoặc truyền path"
+        if not p.exists():
+            return f"❌ không thấy: {p}"
         if not zipfile.is_zipfile(p):
             return f"❌ {p.name} không phải zip"
         edits = a.get("edits")
