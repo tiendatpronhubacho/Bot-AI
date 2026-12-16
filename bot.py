@@ -1513,8 +1513,8 @@ async def ash(cmd: str, timeout: Optional[int] = None, cwd: Optional[Path] = Non
     stdout+stderr gộp về 1 chuỗi cho LLM đọc.
     """
     timeout = int(timeout or CFG.shell_timeout)
-    env = os.environ.copy()
-    env.setdefault("LANG", "C.UTF-8")
+    # P0-4 bonus: LLM viết `env` là thấy hết API key nếu dùng os.environ gốc.
+    env = _sanitized_env()
     try:
         proc = await asyncio.create_subprocess_shell(
             cmd,
