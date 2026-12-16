@@ -4885,7 +4885,7 @@ def rag_search(
     if kind:
         sql += " AND kind=?"
         args.append(kind)
-        with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception):
         # P1-3: 5000 rows × vec 384 float = 15MB mỗi query → chậm cả event loop.
         # 500 đủ cho top-k retrieval; ai cần nhiều hơn thì tăng env.
         limit_rows = env_int("RAG_SQLITE_SCAN_LIMIT", 500)
