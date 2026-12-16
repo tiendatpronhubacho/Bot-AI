@@ -350,6 +350,54 @@ def code_block(text: str, limit: int = 3500) -> str:
     return f"<pre>{html_escape(truncate(text, limit))}</pre>"
 
 
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 1.5 · P0-4 · SAFE PATHS + SANITIZED ENV
+# ═══════════════════════════════════════════════════════════════════════════════
+def _safe_workspace_path(raw: Any) -> Path:
+    """Resolve `raw` về Path tuyệt đối BÊN TRONG BASE. Chặn ../, symlink, absolute escape.
+
+    Mọi chỗ nhận path từ user (cmd_download, t_send_file, tool path arg,
+    FSInputFile) PHẢI đi qua đây. Không tin bất kỳ chuỗi nào do user/LLM đưa.
+    """
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raise V89Error("đường dẫn rỗng")
+    cand = raw if isinstance(raw, Path) else Path(str(raw).strip())
+    if not cand.is_absolute():
+        cand = BASE / cand
+    try:
+        target = cand.resolve(strict=False)
+    except Exception as exc:  # noqa: BLE001
+        raise V89Error(f"đường dẫn không resolve được: {raw}") from exc
+    root_r = BASE.resolve()
+    if target != root_r and root_r not in target.parents:
+        raise V89Error(f"đường dẫn ra ngoài workspace: {raw}")
+    return target
+
+
+_ENV_BANNED_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET", "_API_KEY", "_API_TOKEN",
+                        "_PASSWORD", "_PASS", "_CREDENTIAL", "_CREDENTIALS")
+_ENV_BANNED_SUBSTR = ("PASSWORD", "SECRET", "APIKEY", "API_KEY", "TOKEN")
+
+
+def _sanitized_env() -> Dict[str, str]:
+    """Bản sao os.environ đã lọc secret — dùng cho ash() (shell do LLM viết).
+
+    Không lọc gì khác ngoài secret: PATH, HOME, LANG, TERM, USER, TMPDIR vẫn còn.
+    Nếu LLM viết `env` thì không thấy *_KEY/*_TOKEN/*_PASSWORD nữa.
+    """
+    env: Dict[str, str] = {}
+    for k, v in os.environ.items():
+        ku = k.upper()
+        if any(ku.endswith(sfx) for sfx in _ENV_BANNED_SUFFIXES):
+            continue
+        if any(sub in ku for sub in _ENV_BANNED_SUBSTR):
+            continue
+        env[k] = v
+    env.setdefault("LANG", "C.UTF-8")
+    return env
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 2. STORAGE (SQLite: history / snippets / menus / builds)
 # ═══════════════════════════════════════════════════════════════════════════════
