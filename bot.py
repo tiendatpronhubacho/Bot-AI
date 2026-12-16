@@ -5753,7 +5753,7 @@ async def integrate_repo(card: "Card", task: Task) -> None:
     part = user_dir(task.user_id) / "integrate" / f"{name}_{int(time.time())}"
     part.parent.mkdir(parents=True, exist_ok=True)
     await card.step(10, f"clone {full}…")
-    if not _clone_repo(repo_url, part):
+    if not await _clone_repo_async(repo_url, part):
         raise V89Error("clone thất bại (repo private cần GITHUB_TOKEN, hoặc sai URL)")
 
     await card.step(25, "đọc cấu trúc repo…")
