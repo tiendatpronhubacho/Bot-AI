@@ -2372,6 +2372,19 @@ def unpack_ipa(path: Path, dest_root: Path) -> Dict[str, Any]:
     out = dest_root / f"{path.stem}_{uuid.uuid4().hex[:6]}"
     out.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path) as zf:
+        # Chặn zip bomb: tổng uncompressed ≤ 2GB, ratio ≤ 200x.
+        infos = zf.infolist()
+        total_uncompressed = sum(i.file_size for i in infos)
+        total_compressed = sum(i.compress_size for i in infos) or 1
+        MAX_UNCOMPRESSED = 2 * 1024 * 1024 * 1024
+        if total_uncompressed > MAX_UNCOMPRESSED:
+            raise V89Error(
+                f"zip bomb: tổng giải nén {human_bytes(total_uncompressed)} > 2GB"
+            )
+        if total_uncompressed / total_compressed > 200:
+            raise V89Error(
+                f"zip bomb: ratio {total_uncompressed / total_compressed:.0f}x > 200x"
+            )
         zf.extractall(out)
         result["files"] = len(zf.namelist())
     payload = out / "Payload"
