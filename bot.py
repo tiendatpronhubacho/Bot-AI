@@ -8317,7 +8317,7 @@ async def cmd_learn_repo(message: Message, command: CommandObject) -> None:
         return await send_html(message.chat.id, "Dùng: <code>/learn_repo owner/repo</code>")
     status = await bot.send_message(message.chat.id, f"🧠 đang học {repo}…")
     try:
-        count, note = await run_in_thread(ingest_skill_repo, message.from_user.id, repo)
+        count, note = await ingest_skill_repo(message.from_user.id, repo)
         await bot.edit_message_text(message.chat.id, status.message_id, note)
     except Exception as exc:  # noqa: BLE001
         with contextlib.suppress(Exception):
