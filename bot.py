@@ -677,19 +677,19 @@ class Provider:
 def get_providers() -> List[Provider]:
     out: List[Provider] = []
 
-    if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
-        out.append(Provider(
-            "Cloudflare-Qwen",
-            f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions",
-            CLOUDFLARE_API_TOKEN,
-            clean_key(os.getenv("CF_MODEL")) or "@cf/qwen/qwen3.8-27b",
-        ))
     if NVIDIA_KEY:
         out.append(Provider(
             "NVIDIA-Kimi",
             clean_key(os.getenv("NVIDIA_BASE_URL")) or "https://integrate.api.nvidia.com/v1" + "/chat/completions",
             NVIDIA_KEY,
             clean_key(os.getenv("NVIDIA_MODEL")) or "moonshotai/kimi-k3.1-pro",
+        ))
+    if CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN:
+        out.append(Provider(
+            "Cloudflare-Qwen",
+            f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions",
+            CLOUDFLARE_API_TOKEN,
+            clean_key(os.getenv("CF_MODEL")) or "@cf/qwen/qwen3.8-27b",
         ))
     if GROQ_KEY:
         out.append(Provider(
@@ -6964,7 +6964,7 @@ class ToolBox41:
     def catalog(self) -> str:
         return json.dumps(TOOL_SPECS, ensure_ascii=False, indent=1)
 
-     async def call(self, name: str, args: Dict[str, Any]) -> str:
+    async def call(self, name: str, args: Dict[str, Any]) -> str:
         handler = self.handlers.get(str(name or "").strip())
         if handler is None:
             return f"❌ tool '{name}' không tồn tại. Có: {', '.join(self.handlers)}"
