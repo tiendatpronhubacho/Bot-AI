@@ -3861,13 +3861,13 @@ async def cmd_doc(message: Message, command: CommandObject, state: FSMContext) -
 
 
 # ── FSM steps ────────────────────────────────────────────────────────────────
-@dp.message(MenuFlow.request, F.text)
+@dp.message(MenuFlow.request, F.text, ~F.text.startswith("/"))
 async def fsm_menu(message: Message, state: FSMContext) -> None:
     await state.clear()
     await build_menu_now(message, message.text)
 
 
-@dp.message(CodeFlow.request, F.text)
+@dp.message(CodeFlow.request, F.text, ~F.text.startswith("/"))
 async def fsm_code_request(message: Message, state: FSMContext) -> None:
     await state.update_data(request=message.text.strip())
     await state.set_state(CodeFlow.language)
@@ -3878,7 +3878,7 @@ async def fsm_code_request(message: Message, state: FSMContext) -> None:
     )
 
 
-@dp.message(CodeFlow.language, F.text)
+@dp.message(CodeFlow.language, F.text, ~F.text.startswith("/"))
 async def fsm_code_lang(message: Message, state: FSMContext) -> None:
     lang = (message.text or "").strip().lower()
     if lang not in ("cpp", "c", "cs", "csharp", "python", "py", "lua", "go",
@@ -3893,7 +3893,7 @@ async def fsm_code_lang(message: Message, state: FSMContext) -> None:
     )
 
 
-@dp.message(CodeFlow.target, F.text)
+@dp.message(CodeFlow.target, F.text, ~F.text.startswith("/"))
 async def fsm_code_target(message: Message, state: FSMContext) -> None:
     target = (message.text or "").strip().lower()
     if target not in ("exe", "dll", "so", "none", "auto"):
@@ -3909,7 +3909,7 @@ async def fsm_code_target(message: Message, state: FSMContext) -> None:
                   "target": target, "build": target != "none"})
 
 
-@dp.message(ProjectFlow.request, F.text)
+@dp.message(ProjectFlow.request, F.text, ~F.text.startswith("/"))
 async def fsm_project(message: Message, state: FSMContext) -> None:
     await state.clear()
     if not llm_available():
@@ -3918,7 +3918,7 @@ async def fsm_project(message: Message, state: FSMContext) -> None:
                  {"request": message.text.strip()})
 
 
-@dp.message(DocFlow.request, F.text)
+@dp.message(DocFlow.request, F.text, ~F.text.startswith("/"))
 async def fsm_doc(message: Message, state: FSMContext) -> None:
     await state.clear()
     if not llm_available():
@@ -4038,7 +4038,7 @@ def before_block(before: str, after: str) -> str:
     )
 
 
-@dp.message(PatchFlow.offset, F.text)
+@dp.message(PatchFlow.offset, F.text, ~F.text.startswith("/"))
 async def fsm_patch_offset(message: Message, state: FSMContext) -> None:
     try:
         offset = parse_int(message.text)
@@ -4051,7 +4051,7 @@ async def fsm_patch_offset(message: Message, state: FSMContext) -> None:
     await send_html(message.chat.id, "Nhập bytes mới (hex, ví dụ <code>20008052c0035fd6</code>):")
 
 
-@dp.message(PatchFlow.data, F.text)
+@dp.message(PatchFlow.data, F.text, ~F.text.startswith("/"))
 async def fsm_patch_data(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     await state.clear()
@@ -4112,7 +4112,7 @@ async def do_asm(message: Message, asm: str) -> None:
     await send_html(message.chat.id, f"<b>{arch}</b>\n<code>{raw.hex()}</code>\n{len(raw)} bytes")
 
 
-@dp.message(AsmFlow.code, F.text)
+@dp.message(AsmFlow.code, F.text, ~F.text.startswith("/"))
 async def fsm_asm(message: Message, state: FSMContext) -> None:
     await state.clear()
     await do_asm(message, message.text.strip())
@@ -4335,14 +4335,14 @@ async def cmd_frida_hook(message: Message, command: CommandObject, state: FSMCon
     await send_html(message.chat.id, "Tên class? (VD: <code>LicenseManager</code>)")
 
 
-@dp.message(HookFlow.cls, F.text)
+@dp.message(HookFlow.cls, F.text, ~F.text.startswith("/"))
 async def fsm_hook_cls(message: Message, state: FSMContext) -> None:
     await state.update_data(cls=(message.text or "").strip())
     await state.set_state(HookFlow.method)
     await send_html(message.chat.id, "Tên method? (VD: <code>isPremium</code>)")
 
 
-@dp.message(HookFlow.method, F.text)
+@dp.message(HookFlow.method, F.text, ~F.text.startswith("/"))
 async def fsm_hook_method(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     await state.clear()
@@ -8115,14 +8115,14 @@ async def cmd_patch_key(message: Message, state: FSMContext) -> None:
     await send_html(message.chat.id, "🔑 Nhập <b>key cũ</b> cần thay (gõ /cancel để hủy):")
 
 
-@dp.message(PatchKeyFlow.old, F.text)
+@dp.message(PatchKeyFlow.old, F.text, ~F.text.startswith("/"))
 async def fsm_patch_old(message: Message, state: FSMContext) -> None:
     await state.update_data(old=message.text.strip())
     await state.set_state(PatchKeyFlow.new)
     await send_html(message.chat.id, "🆕 Nhập <b>key mới</b> (ngắn hơn hoặc bằng key cũ):")
 
 
-@dp.message(PatchKeyFlow.new, F.text)
+@dp.message(PatchKeyFlow.new, F.text, ~F.text.startswith("/"))
 async def fsm_patch_new(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     await state.clear()
@@ -8167,7 +8167,7 @@ async def cmd_frida_json(message: Message, state: FSMContext) -> None:
                     "🔗 Nhập URL/keyword cần chặn (VD <code>/api/verify</code>):")
 
 
-@dp.message(JsonSpoofFlow.keyword, F.text)
+@dp.message(JsonSpoofFlow.keyword, F.text, ~F.text.startswith("/"))
 async def fsm_json_keyword(message: Message, state: FSMContext) -> None:
     await state.clear()
     await _send_script(message.chat.id, "frida_json", gen_json_spoof(message.text.strip()),
@@ -8274,14 +8274,14 @@ async def cmd_fuzz(message: Message, command: CommandObject, state: FSMContext) 
     await send_html(message.chat.id, "🌐 Nhập URL API cần fuzz (gõ /cancel để hủy):")
 
 
-@dp.message(FuzzFlow.url, F.text)
+@dp.message(FuzzFlow.url, F.text, ~F.text.startswith("/"))
 async def fsm_fuzz_url(message: Message, state: FSMContext) -> None:
     await state.update_data(url=message.text.strip())
     await state.set_state(FuzzFlow.param)
     await send_html(message.chat.id, "🔑 Nhập tên param (VD <code>license_key</code>):")
 
 
-@dp.message(FuzzFlow.param, F.text)
+@dp.message(FuzzFlow.param, F.text, ~F.text.startswith("/"))
 async def fsm_fuzz_param(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     await state.clear()
