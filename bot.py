@@ -6783,6 +6783,14 @@ class ToolBox41:
             "vip_resign_ipa": self.t_vip_resign,
         }
 
+    @staticmethod
+    def _resolve_path(raw: Any) -> Path:
+        """Wrapper để mọi tool path-arg chặn escape workspace."""
+        return _safe_workspace_path(raw)
+
+    def catalog(self) -> str:
+        return json.dumps(TOOL_SPECS, ensure_ascii=False, indent=1)
+
     # ── 2.4 · VIP key crack kit ────────────────────────────────────────────
     def t_vip_key_scan(self, a: Dict[str, Any]) -> str:
         if _vip is None:
