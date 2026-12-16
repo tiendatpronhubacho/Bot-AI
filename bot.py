@@ -3246,7 +3246,14 @@ async def send_plain(chat_id: int, text: str, markup: Optional[InlineKeyboardMar
 
 
 async def send_doc(chat_id: int, path: Path, caption: str = "") -> bool:
-    if not path or not path.exists():
+    if not path:
+        return False
+    try:
+        path = _safe_workspace_path(path)
+    except V89Error as exc:
+        log.warning("send_doc từ chối path: %s", exc)
+        return False
+    if not path.exists() or not path.is_file():
         return False
     size = path.stat().st_size
     if size > MAX_TG_FILE:
