@@ -7115,8 +7115,8 @@ class ToolBox41:
         return "\n\n".join(f"[{h['score']:.3f}] {h['source']}\n{truncate(h['text'], 800)}"
                            for h in hits)
 
-    def t_learn_repo(self, a: Dict[str, Any]) -> str:
-        count, note = ingest_skill_repo(self.user_id, str(a.get("repo") or ""))
+    async def t_learn_repo(self, a: Dict[str, Any]) -> str:
+        count, note = await ingest_skill_repo(self.user_id, str(a.get("repo") or ""))
         return note if count else "❌ không học được chunk nào"
 
     def t_firestore(self, a: Dict[str, Any]) -> str:
