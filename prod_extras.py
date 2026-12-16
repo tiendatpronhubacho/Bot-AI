@@ -234,7 +234,10 @@ def load_dotenv(path: Optional[str] = None) -> List[str]:
 def bootstrap() -> None:
     load_dotenv()
     setup_crash_log()
-    install_http_retry()
-    install_subprocess_guard()
+    # P1-1: retry 429/503 kèm sleep 5+15+45s làm LLM call treo 65s trước khi
+    # failover provider. bot.py đã có get_providers() failover — để nó làm việc.
+    # P1-4: semaphore trong install_subprocess_guard bị giữ suốt communicate/wait
+    # → 2 subprocess song song là deadlock. ash()/run_cmd đã có wait_for timeout.
+    # Bỏ gọi 2 hàm này; function vẫn giữ trong file nếu ai cần.
     install_shutdown()
     log.info("prod_extras bootstrapped (no health server — bot.py đã có)")
