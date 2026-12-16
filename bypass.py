@@ -95,7 +95,8 @@ def _env_float(name: str, default: float) -> float:
 
 
 def _enabled() -> bool:
-    return _env_bool("BYPASS_ENABLED", True)
+    # P0-2: default OFF — người dùng phải chủ động bật BYPASS_ENABLED=1.
+    return _env_bool("BYPASS_ENABLED", False)
 
 
 # --------------------------------------------------------------------------------------
