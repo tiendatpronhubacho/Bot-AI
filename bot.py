@@ -8272,10 +8272,11 @@ async def cmd_download(message: Message, command: CommandObject) -> None:
     raw = (command.args or "").strip()
     if not raw:
         return await send_html(message.chat.id, "Dùng: <code>/download &lt;đường dẫn file&gt;</code>")
-    path = Path(raw)
-    cands = [path, BASE / raw, user_dir(message.from_user.id) / raw]
-    target = next((c for c in cands if c.exists() and c.is_file()), None)
-    if target is None:
+    try:
+        target = _safe_workspace_path(raw)
+    except V89Error as exc:
+        return await send_html(message.chat.id, f"❌ {html_escape(str(exc))}")
+    if not target.exists() or not target.is_file():
         return await send_html(message.chat.id, f"❌ Không thấy file <code>{html_escape(raw)}</code>")
     ok = await send_doc(message.chat.id, target, f"📎 {target.name}")
     if not ok:
