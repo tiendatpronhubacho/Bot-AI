@@ -4959,7 +4959,9 @@ def load_repo_chunks(
     return texts, metas
 
 
-def _clone_repo(repo_url: str, target: Path) -> bool:
+async def _clone_repo_async(repo_url: str, target: Path, timeout: int = 300) -> bool:
+    """P1-2: clone async, không block event loop (subprocess.run sync trước đây
+    treo toàn bộ bot 5 phút khi mạng chậm)."""
     try:
         env = os.environ.copy()
         if GITHUB_TOKEN:
@@ -4967,17 +4969,27 @@ def _clone_repo(repo_url: str, target: Path) -> bool:
             env["GIT_CONFIG_COUNT"] = "1"
             env["GIT_CONFIG_KEY_0"] = "http.extraheader"
             env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {auth}"
-        subprocess.run(
-            ["git", "clone", "--depth=1", repo_url, str(target)],
-            check=True, capture_output=True, text=True, timeout=300, env=env,
+        proc = await asyncio.create_subprocess_exec(
+            "git", "clone", "--depth=1", repo_url, str(target),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            env=env,
         )
-        return True
+        try:
+            await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                await proc.wait()
+            log.warning("clone %s timeout sau %ss", repo_url, timeout)
+            return False
+        return proc.returncode == 0
     except Exception as exc:  # noqa: BLE001
         log.warning("clone %s lỗi: %s", repo_url, exc)
         return False
 
 
-def ingest_skill_repo(user_id: int, repo: str, branch: str = "main") -> Tuple[int, str]:
+async def ingest_skill_repo(user_id: int, repo: str, branch: str = "main") -> Tuple[int, str]:
     """Học 1 repo (owner/name hoặc URL) vào skill_col để agent tra cứu sau này."""
     repo = (repo or "").strip()
     if not repo:
@@ -4987,7 +4999,7 @@ def ingest_skill_repo(user_id: int, repo: str, branch: str = "main") -> Tuple[in
         raise V89Error("repo phải dạng owner/name")
     tmp = Path(tempfile.mkdtemp(prefix="v89_repo_"))
     try:
-        if not _clone_repo(f"https://github.com/{repo}.git", tmp / "src"):
+        if not await _clone_repo_async(f"https://github.com/{repo}.git", tmp / "src"):
             raise V89Error(f"clone {repo} thất bại (repo private cần GITHUB_TOKEN)")
         texts, metas = load_repo_chunks(tmp / "src", repo)
         count = rag_add(user_id, "skill", texts, metas)
