@@ -9399,7 +9399,6 @@ def start_health_server() -> None:
                 "version": VERSION,
                 "tasks_running": sum(1 for t in TASKS.values() if t.status == "running"),
                 "llm_providers": len(get_providers()),
-                "toolchains": {t.key: bool(t.cmd) for t in detect_toolchains()},
             }).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -9410,11 +9409,14 @@ def start_health_server() -> None:
         def log_message(self, *args: Any) -> None:
             return
 
+    # Chỉ bind 0.0.0.0 khi user CHỦ ĐỘNG set PORT (Render/Docker/Heroku cần).
+    # Dev local: 127.0.0.1 — không lộ ra LAN.
     port = env_int("PORT", 8080)
+    host = "0.0.0.0" if os.getenv("PORT") else "127.0.0.1"
     with contextlib.suppress(Exception):
-        server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+        server = ThreadingHTTPServer((host, port), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        log.info("health server trên cổng %s", port)
+        log.info("health server trên %s:%s", host, port)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
