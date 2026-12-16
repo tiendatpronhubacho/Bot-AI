@@ -1,0 +1,48 @@
+# ── secrets ──
+.env
+.env.*
+!.env.example
+
+# ── database / state ──
+state.db
+*.sqlite
+*.sqlite3
+v89.sqlite3
+
+# ── runtime data ──
+chroma/
+chroma_db/
+workspace/
+users/
+uploads/
+builds/
+unpacked/
+
+# ── build / runtime artifacts ──
+*.ipa
+*.apk
+*.dll
+*.exe
+*.so
+*.dylib
+*.deb
+crash.log
+*.log
+
+# ── python ──
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+
+# ── selfmod: ch\u1ec9 commit file tay, kh\u00f4ng commit handler t\u1ef1 sinh ──
+selfmod/cmd_*.py
+selfmod/_state.json
+
+# ── editor ──
+.DS_Store
+.vscode/
+.idea/
+*.swp
