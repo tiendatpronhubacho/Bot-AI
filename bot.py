@@ -9355,7 +9355,7 @@ dp.message.register(cmd_selfmods, Command("selfmods"))
 dp.message.register(cmd_selfrm, Command("selfrm"))
 dp.message.register(cmd_selfrestart, Command("selfrestart"))
 dp.callback_query.register(cb_selfmod, F.data.startswith("selfmod:"))
-dp.message.middleware(UnknownCommandMiddleware())
+dp.message.outer_middleware(UnknownCommandMiddleware())
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
