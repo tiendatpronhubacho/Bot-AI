@@ -7295,7 +7295,7 @@ class ToolBox41:
     def t_srcpatch_list(self, a: Dict[str, Any]) -> str:
         if _srcpatch is None:
             return "❌ thiếu module srcpatch.py"
-                raw = str(a.get("path") or "").strip()
+        raw = str(a.get("path") or "").strip()
         if raw:
             try:
                 p = self._resolve_path(raw)
@@ -7314,7 +7314,7 @@ class ToolBox41:
     async def t_srcpatch_zip(self, a: Dict[str, Any]) -> str:
         if _srcpatch is None:
             return "❌ thiếu module srcpatch.py"
-                raw = str(a.get("path") or "").strip()
+        raw = str(a.get("path") or "").strip()
         if raw:
             try:
                 p = self._resolve_path(raw)
