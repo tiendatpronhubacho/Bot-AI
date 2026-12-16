@@ -4872,8 +4872,11 @@ def rag_search(
     if kind:
         sql += " AND kind=?"
         args.append(kind)
-    with contextlib.suppress(Exception):
-        for row in db_all(sql + " ORDER BY rowid DESC LIMIT 5000", tuple(args)):
+        with contextlib.suppress(Exception):
+        # P1-3: 5000 rows × vec 384 float = 15MB mỗi query → chậm cả event loop.
+        # 500 đủ cho top-k retrieval; ai cần nhiều hơn thì tăng env.
+        limit_rows = env_int("RAG_SQLITE_SCAN_LIMIT", 500)
+        for row in db_all(sql + f" ORDER BY rowid DESC LIMIT {limit_rows}", tuple(args)):
             with contextlib.suppress(Exception):
                 v = json.loads(row["vec"])
                 score = sum(a * b for a, b in zip(qv, v))
@@ -7600,7 +7603,7 @@ async def agent_run(
         raise V89Error("chưa có LLM key — thêm GEMINI/GROQ/DEEPSEEK/OPENROUTER vào .env")
     steps = int(max_steps or CFG.max_steps)
     box = ToolBox41(user_id, chat_id)
-    memory_hint = search_memory(user_id, task_text, k=3)
+    memory_hint = await asyncio.to_thread(search_memory, user_id, task_text, 3)
     base_prompt = (
         f"NHIỆM VỤ: {task_text}\n"
         + (f"\nKÝ ỨC/RAG LIÊN QUAN:\n{truncate(memory_hint, 3000)}\n" if memory_hint else "")
@@ -7664,9 +7667,8 @@ async def agent_run_multi(
     box = ToolBox41(user_id, chat_id)
     catalog = box.catalog()
     mode_hint = MODE_HINTS.get(get_mode(user_id), MODE_HINTS["normal"])
-    memory_hint = search_memory(user_id, task_text, k=3)
+    memory_hint = await asyncio.to_thread(search_memory, user_id, task_text, 3)
     current_file = str(_current_file(user_id) or "(không có)")
-
     # ── 1. PLANNER ──────────────────────────────────────────────────────────
     if card:
         await card.step(6, "planner: chia bước…")
