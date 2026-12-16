@@ -9440,6 +9440,17 @@ async def main() -> None:
     if not TELEGRAM_TOKEN:
         print("❌ Thiếu TELEGRAM_TOKEN trong .env", file=sys.stderr)
         raise SystemExit(1)
+    # P0-4: ALLOWED_USERS trống = bot mở cho toàn bộ Telegram → RCE qua
+    # /shell /agent /patch /selfadd. Bắt buộc set.
+    if not ALLOWED_USERS:
+        print(
+            "❌ ALLOWED_USERS trống — bot sẽ phục vụ TOÀN BỘ Telegram → RCE qua "
+            "/shell /agent /patch /selfadd.\n"
+            "   Thêm vào .env: ALLOWED_USERS=<telegram_id_của_bạn>[,<id2>]\n"
+            "   (rồi restart).",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
     start_health_server()
     log.info("V89 CODE FACTORY %s khởi động", VERSION)
     log.info("LLM providers: %s", [p.name for p in get_providers()] or "CHƯA CẤU HÌNH")
