@@ -136,8 +136,28 @@ def probe(ipa: Path, work: Path) -> Dict[str, Any]:
         facts["error"] = "không thấy file IPA"
         return facts
     if not facts["is_zip"]:
-        facts["error"] = "file không phải .ipa/.zip hợp lệ"
-        return facts
+        # người dùng có thể đang giữ binary đã unpack — thử tìm IPA gốc cạnh đó
+        cand = None
+        if ipa.suffix == "" and ipa.parent.parent.name == "Payload":
+            # .../unpacked/<ipa>_.../Payload/*.app/<binary>
+            pass
+        with contextlib.suppress(Exception):
+            ipa_dir = Path(ipa).resolve()
+            for parent in ipa_dir.parents[:6]:
+                ipas = sorted(parent.glob("*.ipa"), key=lambda p: p.stat().st_mtime, reverse=True)
+                if ipas:
+                    cand = ipas[0]
+                    break
+        if cand:
+            ipa = cand
+            facts["ipa"] = str(ipa)
+            facts["name"] = ipa.name
+            facts["is_zip"] = True
+            facts["notes"].append(f"đổi sang IPA gốc: {ipa.name}")
+        else:
+            facts["error"] = ("file này không phải .ipa — nếu đang giữ binary đã unpack, "
+                              "gửi lại IPA gốc hoặc dùng /download để lấy")
+            return facts
 
     work = _mkdir(Path(work))
     box = work / f"probe_{_now()}"
