@@ -3552,7 +3552,14 @@ async def task_analyze(card: Card, task: Task) -> None:
     elif mode == "unpack":
         res = await run_blocking(card, unpack_ipa, path, user_dir(task.user_id) / "unpacked")
         if res.get("binary"):
-            UPLOADS[task.user_id] = Path(res["binary"])
+            # KHÔNG ghi đè UPLOADS — giữ IPA gốc để autocrack/probe dùng lại.
+            # binary đã unpack lưu riêng trong LAST_RESULT.
+            with contextlib.suppress(Exception):
+                LAST_RESULT[task.user_id] = {
+                    "unpacked_binary": str(res["binary"]),
+                    "unpacked_app": str(res.get("app") or ""),
+                    "source_ipa": str(path),
+                }
             await send_html(
                 task.chat_id,
                 f"✅ Giải nén xong ({res['files']} entry)\n"
