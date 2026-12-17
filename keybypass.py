@@ -1,4 +1,4 @@
-"""keybypass.py — V89 CodeFactory 2.8
+"""keybypass.py — V89 CodeFactory 2.8.2
 
 Sinh hook "vượt key" thật, không phụ thuộc tên hàm.
 
@@ -8,20 +8,23 @@ trong app. Chuỗi thật là:
     → user nhập key → POST lên server → server trả valid/invalid
     → app đọc response, đổi trạng thái
 
-Nên phải đánh 3 tầng cùng lúc:
+Nên phải đánh 4 tầng cùng lúc:
+  0. DETECT    — ẩn FridaGadget / JB path / entitlement / signing authority
+                 (app có check "Phát hiện công cụ can thiệp" trước khi gửi)
   1. RESPONSE  — server nói invalid thì sửa thành valid (quyết định thật nằm ở đây)
   2. STATE     — NSUserDefaults / Keychain: ép trạng thái "đã mua / đã kích hoạt"
   3. UI        — tự điền key + tự bấm nút kích hoạt / tự đóng ô key
+  4. TARGET    — hook class/selector ObjC tìm được từ scan (như 2.7)
 
-Cộng thêm tầng 4 (target ObjC tìm được từ scan) như 2.7.
-
-Điểm quan trọng: các tầng 1-3 KHÔNG cần biết tên class/method của app, nên
+Điểm quan trọng: các tầng 0-3 KHÔNG cần biết tên class/method của app, nên
 app Swift / Flutter / Unity / C++ cũng ăn — đây là chỗ 2.7 chết.
 
 Mọi thứ đọc từ cấu hình sinh ra từ scan thật (field name, key storage, url),
 không hardcode một app cụ thể.
 
-2.8.1 — fixes:
+Lịch sử fix:
+
+2.8.1
   * wrapCompletionBlock: nhận NativePointer, gọi block gốc qua closure
     (không dùng this.callback — Frida không có), guard bằng .handle.isNull()
   * args[3] = nb.handle (ObjC.Block → NativePointer) — trước đây gán object
@@ -29,6 +32,20 @@ không hardcode một app cụ thể.
   * dataToString(): đọc NSData qua NSString initWithData:encoding:4 thay vì
     NSData.toString() (hex dump — không phải text, JSON.parse fail)
   * hookTargets: tự thêm "- " nếu selector thiếu dấu (builder strip mất)
+
+2.8.2
+  * installDetectionBypass(): ẩn FridaGadget khỏi dyld, JB path, entitlement
+    (get-task-allow), SecStaticCodeCheckValidity (force 0),
+    SecCodeCopySigningInformation (fake authority). Chạy TRƯỚC mọi hook khác.
+  * fixValue(): flip cả field kiểu "detection" (crack_detected, tampered,
+    jailbroken, frida, patched, modified, suspicious, blocked, banned, risk)
+    từ true/1/yes → false/0/no. Trước chỉ flip false→true, nên app server
+    trả `crack_detected:true` thì app vẫn thấy detect.
+  * fillPasteboard(): đặt key vào UIPasteboard → SwiftUI TextField user bấm
+    "Dán" là xong (scanView chỉ bắt được UITextField, SwiftUI là UIView khác).
+  * emit(): ghi log vào UIPasteboard (giới hạn 12KB) → iPhone-only debug,
+    không cần Mac/PC. Mở Notes → Paste → đọc log.
+  * logNS(): optional NSLog cho user có idevicesyslog từ PC.
 """
 
 from __future__ import annotations
@@ -37,7 +54,7 @@ import json
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-VERSION = "2.8.1"
+VERSION = "2.8.2"
 
 # Từ khoá nhận diện "khoá lưu trạng thái bản quyền" trong binary strings.
 STATE_KEY_HINTS = [
@@ -67,6 +84,40 @@ TRUE_VALUES = ["1", "true", "yes", "ok", "success", "vip", "pro", "premium",
 FALSE_VALUES = ["0", "false", "no", "fail", "failed", "error", "invalid", "expired",
                 "none", "null", "denied", "banned", "blocked", "trial"]
 MAX_NUMERIC = "999999999"
+
+# ─── 2.8.2 · detection bypass ────────────────────────────────────────────
+JB_PATH_HINTS = [
+    "/Applications/Cydia.app", "/Applications/Sileo.app", "/Applications/Zebra.app",
+    "/Applications/RockApp.app", "/Applications/Icy.app", "/Applications/blackra1n.app",
+    "/Applications/SBSettings.app", "/Applications/FakeCarrier.app",
+    "/Applications/WinterBoard.app",
+    "/Library/MobileSubstrate/MobileSubstrate.dylib",
+    "/Library/MobileSubstrate/CydiaSubstrate.dylib",
+    "/Library/MobileSubstrate/DynamicLibraries",
+    "/Library/Themes",
+    "/System/Library/LaunchDaemons/com.saurik.Cydia.Startup.plist",
+    "/System/Library/LaunchDaemons/com.ikey.bbot.plist",
+    "/private/var/lib/apt", "/private/var/lib/cydia", "/private/var/stash",
+    "/private/var/tmp/cydia.log",
+    "/private/var/mobile/Library/Frida", "/private/var/mobile/Library/FridaGadget",
+    "/private/preboot", "/var/jb",
+    "/usr/bin/ssh", "/usr/bin/sshd", "/usr/bin/cycript", "/usr/bin/frida",
+    "/usr/sbin/sshd", "/usr/sbin/frida-server",
+    "/usr/lib/frida", "/usr/lib/libcycript.dylib",
+    "/usr/libexec/sftp-server", "/usr/libexec/cydia",
+    "/etc/apt", "/etc/ssh/sshd_config",
+    "/var/cache/apt", "/var/lib/dpkg/status", "/var/lib/cydia", "/var/tmp/cydia.log",
+    "/bin/bash",
+]
+
+JB_STRING_HINTS = [
+    "frida", "substrate", "gadget", "cycript", "libhooker",
+    "sslkillswitch", "ssl_killswitch", "flex", "liberty", "substitute",
+    "cydia", "sileo", "zebra", "rockapp",
+    "checkra1n", "unc0ver", "taurine", "palera1n", "dopamine",
+    "rootless", "/var/jb", "/private/preboot",
+    "frida-server", "frida-gadget",
+]
 
 
 def learn_state_keys(scan_res: Dict[str, Any], extra: Optional[Sequence[str]] = None) -> List[str]:
@@ -155,8 +206,16 @@ BYPASS_TEMPLATE = r"""/*
  * Nạp: FridaGadget (config type=script) HOẶC
  *      frida -U -f __BUNDLE__ -l keybypass.js --no-pause
  *
- * 3 tầng đánh cùng lúc: RESPONSE (server) · STATE (local) · UI (ô nhập key)
+ * 4 tầng đánh cùng lúc:
+ *   0. DETECT  — ẩn FridaGadget / JB path / entitlement / signing authority
+ *   1. RESPONSE — server nói invalid thì sửa thành valid
+ *   2. STATE   — NSUserDefaults / Keychain → ép "đã kích hoạt"
+ *   3. UI      — tự điền key + tự bấm nút kích hoạt
+ *   4. TARGET  — hook class/selector ObjC tìm được từ scan
+ *
  * Mỗi tầng bọc try/catch riêng: 1 tầng lỗi không kéo sập tầng khác.
+ *
+ * iPhone-only debug: log tự copy vào UIPasteboard → mở Notes → Paste để đọc.
  */
 'use strict';
 
@@ -180,9 +239,46 @@ var TRUEV = __TRUEV__;
 var FALSEV = __FALSEV__;
 var MAXN = "__MAXN__";
 
+var JB_PATHS   = __JB_PATHS__;
+var JB_STRINGS = __JB_STRINGS__;
+
+/* ═══════════════════════════════════════════════════════════
+   Logging — emit + pasteboard + optional NSLog
+   ═══════════════════════════════════════════════════════════ */
+var LOG_BUFFER = '';
+var _NSLOG = null;
+
+function logNS(msg) {
+  try {
+    if (!_NSLOG) {
+      var fn = Module.findExportByName(null, 'NSLog');
+      if (fn) _NSLOG = new NativeFunction(fn, 'void', ['pointer']);
+    }
+    if (_NSLOG) {
+      var str = ObjC.classes.NSString.stringWithString_('[V89] ' + msg);
+      _NSLOG(str.handle);
+    }
+  } catch (e) {}
+}
+
 function emit(tag, data) {
   try { send({ tag: tag, data: data || {} }); } catch (e) {}
+  var line;
+  if (tag === 'log' && data && data.m) {
+    line = data.m;
+  } else {
+    line = '[' + tag + '] ' + (typeof data === 'object' ? JSON.stringify(data) : String(data || ''));
+  }
+  LOG_BUFFER += line + '\n';
+  if (LOG_BUFFER.length > 12000) LOG_BUFFER = LOG_BUFFER.slice(-12000);
+  /* iPhone-only debug: log vào pasteboard → mở Notes → Paste → đọc */
+  try {
+    ObjC.classes.UIPasteboard.generalPasteboard().setString_(
+      ObjC.classes.NSString.stringWithString_(LOG_BUFFER)
+    );
+  } catch (e) {}
 }
+
 function log() {
   if (!CFG.verbose) return;
   var a = [];
@@ -190,17 +286,21 @@ function log() {
     var v = arguments[i];
     a.push(typeof v === 'object' ? JSON.stringify(v) : String(v));
   }
-  emit('log', { m: a.join(' ') });
+  var joined = a.join(' ');
+  emit('log', { m: joined });
+  logNS(joined);
 }
+
 function safe(fn, label) {
   try { return fn(); } catch (e) { emit('hook_fail', { label: label, err: String(e) }); }
 }
+
 function lower(s) { return String(s == null ? '' : s).toLowerCase(); }
 
 /* ═══════════════════════════════════════════════════════════
-   0. NSData <-> string (fix: NSData.toString() là hex dump,
-      không phải UTF-8 content → JSON.parse fail → response
-      không bao giờ sửa được)
+   0.1 NSData <-> string (fix: NSData.toString() là hex dump,
+       không phải UTF-8 content → JSON.parse fail → response
+       không bao giờ sửa được)
    ═══════════════════════════════════════════════════════════ */
 
 function dataToString(nsdata) {
@@ -214,6 +314,285 @@ function dataToString(nsdata) {
     emit('hook_fail', { label: 'dataToString', err: String(e) });
     return '';
   }
+}
+
+/* ═══════════════════════════════════════════════════════════
+   0.2 DETECTION BYPASS — ẩn FridaGadget / JB / entitlement
+   Phải chạy TRƯỚC mọi hook khác (trước khi app kịp hỏi)
+   ═══════════════════════════════════════════════════════════ */
+
+function isJBPath(p) {
+  var s = String(p || '').toLowerCase();
+  if (!s) return false;
+  for (var i = 0; i < JB_PATHS.length; i++) {
+    if (s.indexOf(JB_PATHS[i].toLowerCase()) >= 0) return true;
+  }
+  return /cydia|substrate|frida|cycript|gadget|rockapp|sileo|zebra|checkra1n|unc0ver|taurine|palera1n|dopamine|\/var\/jb|\/private\/preboot/.test(s);
+}
+
+function isJBString(n) {
+  var s = String(n || '').toLowerCase();
+  if (!s) return false;
+  for (var i = 0; i < JB_STRINGS.length; i++) {
+    if (s.indexOf(JB_STRINGS[i].toLowerCase()) >= 0) return true;
+  }
+  return false;
+}
+
+function installDetectionBypass() {
+
+  /* ── 1. NSFileManager fileExistsAtPath ─────────────────── */
+  safe(function () {
+    var FM = ObjC.classes.NSFileManager;
+    if (!FM || !FM['- fileExistsAtPath:']) return;
+    Interceptor.attach(FM['- fileExistsAtPath:'].implementation, {
+      onEnter: function (args) {
+        try { this.p = new ObjC.Object(args[2]).toString(); this.b = isJBPath(this.p); }
+        catch (e) { this.b = false; }
+      },
+      onLeave: function (ret) {
+        if (this.b) { ret.replace(ptr(0)); log('[DETECT] ẩn fileExistsAtPath: ' + this.p); }
+      }
+    });
+    log('[DETECT] hook NSFileManager fileExistsAtPath:');
+  }, 'detect.fm1');
+
+  /* ── 2. NSFileManager fileExistsAtPath:isDirectory: ────── */
+  safe(function () {
+    var FM = ObjC.classes.NSFileManager;
+    if (!FM || !FM['- fileExistsAtPath:isDirectory:']) return;
+    Interceptor.attach(FM['- fileExistsAtPath:isDirectory:'].implementation, {
+      onEnter: function (args) {
+        try { this.p = new ObjC.Object(args[2]).toString(); this.b = isJBPath(this.p); }
+        catch (e) { this.b = false; }
+      },
+      onLeave: function (ret) {
+        if (this.b) { ret.replace(ptr(0)); log('[DETECT] ẩn exists:isDir ' + this.p); }
+      }
+    });
+  }, 'detect.fm2');
+
+  /* ── 3. NSFileManager contentsOfDirectoryAtPath:error: ─── */
+  safe(function () {
+    var FM = ObjC.classes.NSFileManager;
+    if (!FM || !FM['- contentsOfDirectoryAtPath:error:']) return;
+    Interceptor.attach(FM['- contentsOfDirectoryAtPath:error:'].implementation, {
+      onEnter: function (args) {
+        try { this.p = new ObjC.Object(args[2]).toString(); this.chk = true; }
+        catch (e) { this.chk = false; }
+      },
+      onLeave: function (ret) {
+        if (!this.chk || ret.isNull()) return;
+        try {
+          var arr = new ObjC.Object(ret);
+          var n = arr.count();
+          if (n === 0) return;
+          var keep = ObjC.classes.NSMutableArray.array();
+          for (var i = 0; i < n; i++) {
+            var it = arr.objectAtIndex_(i);
+            var s = String(it);
+            if (!isJBString(s) && !isJBPath(s)) keep.addObject_(it);
+          }
+          if (keep.count() < n) {
+            ret.replace(keep.handle);
+            log('[DETECT] lọc ' + (n - keep.count()) + ' mục trong ' + this.p);
+          }
+        } catch (e) {}
+      }
+    });
+    log('[DETECT] hook contentsOfDirectoryAtPath:error:');
+  }, 'detect.fm3');
+
+  /* ── 4. _dyld_get_image_name ───────────────────────────── */
+  safe(function () {
+    var fn = Module.findExportByName(null, '_dyld_get_image_name');
+    if (!fn) return;
+    Interceptor.attach(fn, {
+      onLeave: function (ret) {
+        try {
+          if (ret.isNull()) return;
+          var nm = ret.readCString() || '';
+          if (isJBString(nm)) {
+            log('[DETECT] ẩn dyld image: ' + nm);
+            ret.replace(Memory.allocUtf8String('/usr/lib/system/libsystem_c.dylib'));
+          }
+        } catch (e) {}
+      }
+    });
+    log('[DETECT] hook _dyld_get_image_name');
+  }, 'detect.dyld1');
+
+  /* ── 5. dladdr — ẩn symbol frida ───────────────────────── */
+  safe(function () {
+    var fn = Module.findExportByName(null, 'dladdr');
+    if (!fn) return;
+    Interceptor.attach(fn, {
+      onEnter: function (args) { this.info = args[1]; },
+      onLeave: function (ret) {
+        try {
+          if (ret.toInt32() === 0 || !this.info || this.info.isNull()) return;
+          var fp = this.info.readPointer();
+          if (fp.isNull()) return;
+          var fname = fp.readCString() || '';
+          if (isJBString(fname)) {
+            log('[DETECT] ẩn dladdr: ' + fname);
+            this.info.writePointer(ptr(0));
+            ret.replace(ptr(0));
+          }
+        } catch (e) {}
+      }
+    });
+    log('[DETECT] hook dladdr');
+  }, 'detect.dladdr');
+
+  /* ── 6. getenv DYLD_* ──────────────────────────────────── */
+  safe(function () {
+    var fn = Module.findExportByName(null, 'getenv');
+    if (!fn) return;
+    Interceptor.attach(fn, {
+      onEnter: function (args) {
+        try { this.nm = args[0].readCString() || ''; this.b = /DYLD_INSERT|DYLD_FORCE|FRIDA|SUBSTRATE|LIBERTY|INJECT/i.test(this.nm); }
+        catch (e) { this.b = false; }
+      },
+      onLeave: function (ret) {
+        if (this.b) { ret.replace(ptr(0)); log('[DETECT] ẩn getenv ' + this.nm); }
+      }
+    });
+    log('[DETECT] hook getenv');
+  }, 'detect.getenv');
+
+  /* ── 7. canOpenURL cydia:// ───────────────────────────── */
+  safe(function () {
+    var UI = ObjC.classes.UIApplication;
+    if (!UI || !UI['- canOpenURL:']) return;
+    Interceptor.attach(UI['- canOpenURL:'].implementation, {
+      onEnter: function (args) {
+        try { this.u = new ObjC.Object(args[2]).absoluteString().toString(); this.b = /cydia|sileo|zebra|undecimus|filza|activator|checkra1n/.test(this.u.toLowerCase()); }
+        catch (e) { this.b = false; }
+      },
+      onLeave: function (ret) {
+        if (this.b) { ret.replace(ptr(0)); log('[DETECT] ẩn canOpenURL JB scheme'); }
+      }
+    });
+    log('[DETECT] hook canOpenURL');
+  }, 'detect.canopenurl');
+
+  /* ── 8. stat / lstat / access (C API) ─────────────────── */
+  ['stat', 'lstat', 'access'].forEach(function (nm) {
+    safe(function () {
+      var fn = Module.findExportByName(null, nm);
+      if (!fn) return;
+      Interceptor.attach(fn, {
+        onEnter: function (args) {
+          try { var p = args[0].readCString() || ''; this.b = isJBPath(p); }
+          catch (e) { this.b = false; }
+        },
+        onLeave: function (ret) {
+          if (this.b) { ret.replace(ptr(-1)); log('[DETECT] ẩn ' + nm + ' JB'); }
+        }
+      });
+    }, 'detect.' + nm);
+  });
+
+  /* ── 9. fopen JB path ─────────────────────────────────── */
+  safe(function () {
+    var fn = Module.findExportByName(null, 'fopen');
+    if (!fn) return;
+    Interceptor.attach(fn, {
+      onEnter: function (args) {
+        try { var p = args[0].readCString() || ''; this.b = isJBPath(p); }
+        catch (e) { this.b = false; }
+      },
+      onLeave: function (ret) {
+        if (this.b) { ret.replace(ptr(0)); log('[DETECT] ẩn fopen JB'); }
+      }
+    });
+  }, 'detect.fopen');
+
+  /* ── 10. fork() → return -1 (chặn spawn check) ────────── */
+  safe(function () {
+    var fn = Module.findExportByName(null, 'fork');
+    if (!fn) return;
+    Interceptor.replace(fn, new NativeCallback(function () {
+      log('[DETECT] chặn fork()');
+      return -1;
+    }, 'int', []));
+  }, 'detect.fork');
+
+  /* ── 11. SecTaskCopyValueForEntitlement — ẩn get-task-allow */
+  safe(function () {
+    var fn = Module.findExportByName('Security', 'SecTaskCopyValueForEntitlement');
+    if (!fn) return;
+    Interceptor.attach(fn, {
+      onEnter: function (args) {
+        try { this.ent = args[1].readCString() || ''; this.b = /get-task-allow|task_for_pid-allow|run-unsigned-code|disable-library-validation/i.test(this.ent); }
+        catch (e) { this.b = false; }
+      },
+      onLeave: function (ret) {
+        if (this.b) { ret.replace(ptr(0)); log('[DETECT] ẩn entitlement ' + this.ent); }
+      }
+    });
+    log('[DETECT] hook SecTaskCopyValueForEntitlement');
+  }, 'detect.secTask');
+
+  /* ── 12. SecStaticCodeCheckValidity → force success ────── */
+  safe(function () {
+    ['SecStaticCodeCheckValidity', 'SecStaticCodeCheckValidityWithErrors'].forEach(function (nm) {
+      var fn = Module.findExportByName('Security', nm);
+      if (!fn) return;
+      Interceptor.attach(fn, {
+        onLeave: function (ret) {
+          if (ret.toInt32() !== 0) {
+            log('[DETECT] force ' + nm + ' → 0');
+            ret.replace(ptr(0));
+          }
+        }
+      });
+    });
+    log('[DETECT] hook SecStaticCodeCheckValidity');
+  }, 'detect.secValid');
+
+  /* ── 13. SecCodeCopySigningInformation — fake authority ── */
+  safe(function () {
+    var fn = Module.findExportByName('Security', 'SecCodeCopySigningInformation');
+    if (!fn) return;
+    Interceptor.attach(fn, {
+      onEnter: function (args) { this.outPtr = args[2]; },
+      onLeave: function (ret) {
+        try {
+          if (ret.toInt32() !== 0 || !this.outPtr) return;
+          var dict = new ObjC.Object(this.outPtr.readPointer());
+          if (!dict) return;
+          var cn = dict.$className || '';
+          if (cn !== '__NSDictionaryI' && cn !== 'NSDictionary' && cn !== '__NSDictionaryM') return;
+          var key = ObjC.classes.NSString.stringWithString_('authorities');
+          var auths = dict.objectForKey_(key);
+          if (!auths || auths.isNull()) return;
+          var newAuths = ObjC.classes.NSArray.arrayWithObject_(
+            ObjC.classes.NSString.stringWithString_('iPhone Distribution: Apple Inc.')
+          );
+          dict.setObject_forKey_(newAuths, key);
+          log('[DETECT] fake signing authority → iPhone Distribution');
+        } catch (e) {}
+      }
+    });
+    log('[DETECT] hook SecCodeCopySigningInformation');
+  }, 'detect.secInfo');
+}
+
+/* ═══════════════════════════════════════════════════════════
+   0.3 PASTEBOARD AUTO-FILL — cho SwiftUI TextField
+   ═══════════════════════════════════════════════════════════ */
+var KEY_PATTERNS = __KEYPATTERNS__;
+
+function fillPasteboard() {
+  safe(function () {
+    var key = CFG.autoFillKey || (KEY_PATTERNS && KEY_PATTERNS[0]) || '';
+    if (!key) return;
+    var pb = ObjC.classes.UIPasteboard.generalPasteboard();
+    pb.setString_(ObjC.classes.NSString.stringWithString_(key));
+    log('[UI] đặt key vào pasteboard: ' + key + ' — bấm "Dán" để điền');
+  }, 'pasteboard');
 }
 
 /* ═══════════════════════════════════════════════════════════
@@ -235,6 +614,19 @@ function looksLikeLicenseUrl(u) {
 /* Sửa giá trị 1 field theo tên */
 function fixValue(key, val) {
   var k = lower(key);
+  /* 2.8.2 — field "detection" (crack_detected, tampered, hacked, jailbroken…):
+     true/1/"yes" = BỊ phát hiện → phải flip thành false/0/"no" */
+  var isBadFlag = /(detected|hacked|tamper|cracked|crack_?detected|jailb|jailbroken|frida|root|rooted|modded|injected|patched|debugger|modified|cheat|cheated|suspicious|blocked|banned|risk)/.test(k);
+  if (isBadFlag) {
+    if (typeof val === 'boolean') return false;
+    if (typeof val === 'number') return 0;
+    if (typeof val === 'string') {
+      var sl = lower(val);
+      if (/^(true|1|yes|ok|detected|found|active|hit)$/.test(sl)) return 'false';
+    }
+    return false;
+  }
+
   var isFlag = /^(is)?(valid|ok|success|activated|licensed|premium|vip|pro|paid|active|enabled|granted|allowed|authorized|unlocked)$/.test(k);
   var isBad = /(err|error|fail|msg|message|reason|desc)/.test(k);
   var isNum = typeof val === 'number';
@@ -356,7 +748,7 @@ function rewriteData(nsdata) {
   }
 }
 
-/* FIX: nhận NativePointer (args[3] thô), wrap ObjC.Block gốc qua closure
+/* FIX 2.8.1: nhận NativePointer (args[3] thô), wrap ObjC.Block gốc qua closure
    để gọi lại. `this.callback` KHÔNG tồn tại trong Frida — trước đây throw
    ngay khi response fire → completion của app không được gọi → UI treo. */
 function wrapCompletionBlock(origPtr, url) {
@@ -414,7 +806,7 @@ function installResponseRewrite() {
           if (!oldBlk || oldBlk.isNull()) return;
           var nb = wrapCompletionBlock(oldBlk, url);
           if (nb) {
-            /* FIX: gán .handle (NativePointer) — slot arg là pointer */
+            /* FIX 2.8.1: gán .handle (NativePointer) — slot arg là pointer */
             args[3] = nb.handle;
             log('[RESP] bọc completionHandler: ' + url);
           }
@@ -617,8 +1009,6 @@ function forceState() {
 /* ═══════════════════════════════════════════════════════════
    3. UI — tự điền key + tự bấm "kích hoạt" + tự đóng ô key
    ═══════════════════════════════════════════════════════════ */
-
-var KEY_PATTERNS = __KEYPATTERNS__;
 
 /* ═══════════════════════════════════════════════════════════
    2.5 FORMAT — bỏ chặn "định dạng key không hợp lệ" (chặn cục bộ)
@@ -853,7 +1243,7 @@ function hookTargets() {
       if (t.type === 'objc') {
         var cls = ObjC.classes[t.cls];
         if (!cls) { emit('skip', { cls: t.cls, reason: 'no_cls' }); return; }
-        /* FIX: builder strip "- " → selector trần. Frida yêu cầu prefix
+        /* FIX 2.8.1: builder strip "- " → selector trần. Frida yêu cầu prefix
            dấu cho instance method ('- ') hoặc class method ('+ '). */
         var sel = String(t.sel || '');
         if (sel.length && sel[0] !== '-' && sel[0] !== '+') sel = '- ' + sel;
@@ -888,14 +1278,17 @@ function hookTargets() {
 function boot() {
   log('=== V89 keybypass v__VERSION__ start ===');
   log(bundle_or_app());
+  /* 2.8.2 — thứ tự ưu tiên: DETECTION trước, rồi mới tới hook khác */
+  installDetectionBypass();
+  fillPasteboard();
   installResponseRewrite();
   installDeviceGuard();
   installFormatBypass();
   forceState();
   forceUI();
   hookTargets();
-  log('=== tầng đã bật: RESPONSE + STATE + UI + TARGET(' + TARGETS.length + ') ===');
-  log('Mẹo: mở app → nhập key bất kỳ → xem log này. ' +
+  log('=== tầng đã bật: DETECT + RESPONSE + STATE + UI + TARGET(' + TARGETS.length + ') ===');
+  log('Mẹo: mở app → nhập key bất kỳ → bấm Kích hoạt → Notes → Paste xem log. ' +
       'Nếu thấy [RESP] thì server là nguồn chặn; nếu chỉ [UI]/[STATE] thì app dùng state cục bộ.');
 }
 function bundle_or_app() {
@@ -1022,7 +1415,7 @@ def build_bypass_js(scan_res: Dict[str, Any], targets: Sequence[Dict[str, Any]],
                     extra_resp_fields: Optional[Sequence[str]] = None,
                     auto_key: str = "",
                     key_templates: Optional[Sequence[str]] = None) -> Dict[str, Any]:
-    """Trả {'js', 'stats'} — JS đánh 4 tầng."""
+    """Trả {'js', 'stats'} — JS đánh 5 tầng (DETECT + RESPONSE + STATE + UI + TARGET)."""
     state_keys = learn_state_keys(scan_res, extra_state_keys)
     resp_fields = learn_resp_fields(scan_res, extra_resp_fields)
     urls = learn_urls(scan_res)
@@ -1061,7 +1454,9 @@ def build_bypass_js(scan_res: Dict[str, Any], targets: Sequence[Dict[str, Any]],
           .replace("__TARGETS__", json.dumps(items, ensure_ascii=False, indent=2))
           .replace("__TRUEV__", _js_list(TRUE_VALUES))
           .replace("__FALSEV__", _js_list(FALSE_VALUES))
-          .replace("__MAXN__", MAX_NUMERIC))
+          .replace("__MAXN__", MAX_NUMERIC)
+          .replace("__JB_PATHS__", _js_list(JB_PATH_HINTS))
+          .replace("__JB_STRINGS__", _js_list(JB_STRING_HINTS)))
     return {
         "js": js,
         "stats": {"state_keys": len(state_keys), "resp_fields": len(resp_fields),
@@ -1091,7 +1486,8 @@ def js_sanity(js: str) -> Dict[str, Any]:
     for o, c in [("{", "}"), ("[", "]"), ("(", ")")]:
         if stripped.count(o) != stripped.count(c):
             issues.append(f"lệch ngoặc {o}{c}: {stripped.count(o)} vs {stripped.count(c)}")
-    for need in ["installResponseRewrite", "forceState", "forceUI", "hookTargets"]:
+    for need in ["installDetectionBypass", "installResponseRewrite",
+                 "forceState", "forceUI", "hookTargets"]:
         if need not in js:
             issues.append(f"thiếu tầng {need}")
     return {"ok": not issues, "issues": issues, "lines": js.count("\n") + 1,
@@ -1100,7 +1496,7 @@ def js_sanity(js: str) -> Dict[str, Any]:
 
 def summary(cfg: Dict[str, Any]) -> str:
     s = cfg.get("stats") or {}
-    return (f"keybypass.js: RESPONSE({s.get('resp_fields')} field) · "
+    return (f"keybypass.js: DETECT + RESPONSE({s.get('resp_fields')} field) · "
             f"STATE({s.get('state_keys')} khoá) · UI(auto) · TARGET({s.get('targets')}) "
             f"· {s.get('bytes')}B")
 
