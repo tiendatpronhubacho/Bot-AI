@@ -1,0 +1,29 @@
+{
+ "fixtures": {
+  "FlutterApp.app": {
+   "files": 2,
+   "bytes": 13845,
+   "main": "Info.plist"
+  },
+  "UnityApp.app": {
+   "files": 4,
+   "bytes": 1492,
+   "main": "Info.plist"
+  },
+  "SwiftApp.app": {
+   "files": 2,
+   "bytes": 1041,
+   "main": "Info.plist"
+  },
+  "RNApp.app": {
+   "files": 3,
+   "bytes": 4836,
+   "main": "RNApp"
+  },
+  "NativeApp.app": {
+   "files": 2,
+   "bytes": 860,
+   "main": "Info.plist"
+  }
+ }
+}
