@@ -11,14 +11,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm git git-lfs
+          sudo apt-get install -y clang lld llvm git git-lfs xz-utils
 
-      - name: Fetch Theos iOS SDKs
+      - name: Fetch iOS SDKs
         run: |
           set -eux
           git lfs install || true
@@ -32,6 +33,7 @@ jobs:
         run: |
           set -eux
           SDK_PATH="$PWD/$IOS_SDK"
+          mkdir -p build
           clang \
             -target arm64-apple-ios14.0 \
             -miphoneos-version-min=14.0 \
@@ -40,19 +42,23 @@ jobs:
             -I "$SDK_PATH/usr/include" \
             -L "$SDK_PATH/usr/lib" \
             -dynamiclib -fobjc-arc -Os \
-            -framework Foundation -framework UIKit -framework Security \
+            -framework Foundation \
+            -framework UIKit \
+            -framework Security \
+            -framework CoreGraphics \
+            -framework CoreFoundation \
             -fuse-ld=lld \
             -Wl,-install_name,@executable_path/OWNGATE.dylib \
             -Wl,-platform_version,ios,14.0,14.0 \
-            -o OWNGATE.dylib \
+            -o build/OWNGATE.dylib \
             owngate/OWNGate.m
-          file OWNGATE.dylib
-          ls -lh OWNGATE.dylib
-          otool -L OWNGATE.dylib || true
+          file build/OWNGATE.dylib
+          ls -lh build/OWNGATE.dylib
+          otool -L build/OWNGATE.dylib || true
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: OWNGATE
-          path: OWNGATE.dylib
+          path: build/OWNGATE.dylib
           if-no-files-found: error
