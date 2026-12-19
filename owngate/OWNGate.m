@@ -177,6 +177,15 @@ static CFStringRef OWGDlsymCFString(const char *symbol) {
     return *(CFStringRef *)p;
 }
 
+// Lấy SecKeyAlgorithm qua dlsym để không phụ thuộc header SDK
+// (một số SDK/theos release thiếu khai báo cho hằng ECDSA/EdDSA).
+static SecKeyAlgorithm OWGAlgSym(const char *symbol) {
+    void *p = dlsym(RTLD_DEFAULT, symbol);
+    if (!p) return NULL;
+    CFStringRef v = *(CFStringRef *)p;
+    return (__bridge SecKeyAlgorithm)v;
+}
+
 static SecKeyRef OWGCopyPublicKey(NSString *b64, NSString *alg, NSError **outErr) {
     NSData *der = [[NSData alloc] initWithBase64EncodedString:(b64 ?: @"")
                                                      options:NSDataBase64DecodingIgnoreUnknownCharacters];
@@ -223,21 +232,31 @@ static BOOL OWGVerify(NSData *message, NSData *signature, NSError **outErr) {
 
     BOOL ok = NO;
     CFErrorRef cfErr = NULL;
+
     if ([alg isEqualToString:@"Ed25519"]) {
-        ok = SecKeyVerifySignature(key, kSecKeyAlgorithmEdDSASignatureMessageCurve25519,
-                                   (__bridge CFDataRef)message,
-                                   (__bridge CFDataRef)signature, &cfErr);
+        // kSecKeyAlgorithmEdDSASignatureMessageCurve25519 có thể vắng trong header SDK → dlsym
+        SecKeyAlgorithm a = OWGAlgSym("kSecKeyAlgorithmEdDSASignatureMessageCurve25519");
+        if (a) {
+            ok = SecKeyVerifySignature(key, a,
+                                       (__bridge CFDataRef)message,
+                                       (__bridge CFDataRef)signature, &cfErr);
+        }
     } else {
-        // ưu tiên raw r||s (WebCrypto), rồi thử DER cho chắc
-        ok = SecKeyVerifySignature(key, kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA256,
-                                   (__bridge CFDataRef)message,
-                                   (__bridge CFDataRef)signature, NULL);
-        if (!ok) {
-            ok = SecKeyVerifySignature(key, kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+        // ưu tiên raw r||s (WebCrypto, RFC4754), rồi thử DER (X962)
+        SecKeyAlgorithm a1 = OWGAlgSym("kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA256");
+        SecKeyAlgorithm a2 = OWGAlgSym("kSecKeyAlgorithmECDSASignatureMessageX962SHA256");
+        if (a1) {
+            ok = SecKeyVerifySignature(key, a1,
+                                       (__bridge CFDataRef)message,
+                                       (__bridge CFDataRef)signature, NULL);
+        }
+        if (!ok && a2) {
+            ok = SecKeyVerifySignature(key, a2,
                                        (__bridge CFDataRef)message,
                                        (__bridge CFDataRef)signature, &cfErr);
         }
     }
+
     CFRelease(key);
     if (!ok && outErr) {
         *outErr = (__bridge_transfer NSError *)cfErr;
