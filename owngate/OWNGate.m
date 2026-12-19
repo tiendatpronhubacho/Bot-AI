@@ -183,7 +183,7 @@ static SecKeyAlgorithm OWGAlgSym(const char *symbol) {
     void *p = dlsym(RTLD_DEFAULT, symbol);
     if (!p) return NULL;
     CFStringRef v = *(CFStringRef *)p;
-    return (__bridge SecKeyAlgorithm)v;
+    return (SecKeyAlgorithm)v;   // SecKeyAlgorithm == CFStringRef typedef — không dùng __bridge
 }
 
 static SecKeyRef OWGCopyPublicKey(NSString *b64, NSString *alg, NSError **outErr) {
