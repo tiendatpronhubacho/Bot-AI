@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "app_id": "com.brand.myapp",
+  "endpoint": "https://ipa-device-server.dat1888haizz.workers.dev",
+  "validate_path": "/api/v1/validate",
+  "alg": "ES256",
+  "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE_REPLACE_WITH_YOUR_SERVER_PUBLIC_KEY_BASE64",
+  "mode": "enforce",
+  "on_missing_config": "allow",
+  "key_prefix": "IPA",
+  "release_id": "1.0.0+1",
+  "revalidate_on_launch": true,
+  "skip_signature": false
+}
