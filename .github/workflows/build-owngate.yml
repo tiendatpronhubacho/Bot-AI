@@ -1,39 +1,56 @@
 name: build-owngate
+
 on:
   workflow_dispatch:
+
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm curl xz-utils
+
+      - name: Download iOS SDK
+        run: |
+          set -eux
+          # Theos SDK collection (public, BSD-ish, dùng rộng rãi trong cộng đồng jailbreak)
+          curl -L -o sdk.tar.xz \
+            https://github.com/theos/sdks/releases/download/master/iPhoneOS14.5.sdk.tar.xz
+          tar -xf sdk.tar.xz
+          ls -d iPhoneOS*.sdk
 
       - name: Build OWNGATE.dylib
         run: |
           set -eux
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          mkdir -p build
-          xcrun --sdk iphoneos clang \
-            -arch arm64 \
-            -miphoneos-version-min=14.0 \
-            -dynamiclib -fobjc-arc -fmodules -Os \
-            -isysroot "$SDK" \
-            -framework Foundation -framework UIKit -framework Security \
+          SDK=$(ls -d iPhoneOS*.sdk | head -n1)
+          echo "Using SDK: $SDK"
+          clang \
+            -target arm64-apple-ios14.0 \
+            -isysroot "$PWD/$SDK" \
+            -dynamiclib \
+            -fobjc-arc \
+            -framework Foundation \
+            -framework UIKit \
+            -framework Security \
             -Wl,-install_name,@executable_path/OWNGATE.dylib \
-            -o build/OWNGATE.dylib \
+            -Wl,-platform_version,ios,14.0,14.0 \
+            -fuse-ld=lld \
+            -o OWNGATE.dylib \
             owngate/OWNGATE.m
-
-      - name: Ad-hoc sign
-        run: |
-          set -eux
-          codesign --force --sign - --timestamp=none build/OWNGATE.dylib
-          codesign -dv --verbose=4 build/OWNGATE.dylib || true
+          file OWNGATE.dylib
+          ls -lh OWNGATE.dylib
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: OWNGATE
-          path: build/OWNGATE.dylib
+          path: OWNGATE.dylib
           if-no-files-found: error
