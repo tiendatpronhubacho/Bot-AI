@@ -1,62 +1,29 @@
 name: build-owngate
-
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
 
 jobs:
   build:
     runs-on: macos-14
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Show Xcode version
-        run: xcodebuild -version
-
-      - name: Locate OWNGATE.m
-        id: find
-        run: |
-          echo "looking for OWNGATE source..."
-          find . -maxdepth 4 -iname "OWNGATE.m" -o -iname "OWNGATE.mm" -o -iname "owngate.m" || true
-          SRC=$(find . -maxdepth 4 \( -iname "OWNGATE.m" -o -iname "OWNGATE.mm" -o -iname "owngate.m" \) | head -n 1)
-          if [ -z "$SRC" ]; then
-            echo "::error::OWNGATE.m not found in repo"
-            exit 1
-          fi
-          echo "src=$SRC" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
 
       - name: Build OWNGATE.dylib
         run: |
           set -eux
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          OUT=build/OWNGATE.dylib
           mkdir -p build
-
-          # lấy phiên bản thấp nhất trong Info.plist của app target, đặt floor 14.0
-          MIN_OS=14.0
-
           xcrun --sdk iphoneos clang \
             -arch arm64 \
-            -miphoneos-version-min=${MIN_OS} \
-            -dynamiclib \
-            -fobjc-arc \
-            -fmodules \
-            -Os \
+            -miphoneos-version-min=14.0 \
+            -dynamiclib -fobjc-arc -fmodules -Os \
             -isysroot "$SDK" \
-            -framework Foundation \
-            -framework UIKit \
-            -framework Security \
-            -Wl,-install_name,@rpath/OWNGATE.dylib \
-            -o "$OUT" \
-            "${{ steps.find.outputs.src }}"
-
-          ls -lh "$OUT"
-          file "$OUT"
-          otool -L "$OUT"
+            -framework Foundation -framework UIKit -framework Security \
+            -Wl,-install_name,@executable_path/OWNGATE.dylib \
+            -o build/OWNGATE.dylib \
+            owngate/OWNGATE.m
 
       - name: Ad-hoc sign
         run: |
