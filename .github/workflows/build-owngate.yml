@@ -13,40 +13,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install toolchain
+      - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm curl xz-utils
+          sudo apt-get install -y clang lld llvm git git-lfs
 
-      - name: Download iOS SDK
+      - name: Fetch Theos iOS SDKs
         run: |
           set -eux
-          # Theos SDK collection (public, BSD-ish, dùng rộng rãi trong cộng đồng jailbreak)
-          curl -L -o sdk.tar.xz \
-            https://github.com/theos/sdks/releases/download/master/iPhoneOS14.5.sdk.tar.xz
-          tar -xf sdk.tar.xz
-          ls -d iPhoneOS*.sdk
+          git lfs install || true
+          git clone --depth 1 https://github.com/theos/sdks.git sdk-repo
+          (cd sdk-repo && git lfs pull || true)
+          ls sdk-repo
+          IOS_SDK=$(find sdk-repo -maxdepth 1 -type d -name 'iPhoneOS*.sdk' | sort -V | tail -n1)
+          echo "IOS_SDK=$IOS_SDK" >> "$GITHUB_ENV"
 
       - name: Build OWNGATE.dylib
         run: |
           set -eux
-          SDK=$(ls -d iPhoneOS*.sdk | head -n1)
-          echo "Using SDK: $SDK"
+          SDK_PATH="$PWD/$IOS_SDK"
           clang \
             -target arm64-apple-ios14.0 \
-            -isysroot "$PWD/$SDK" \
-            -dynamiclib \
-            -fobjc-arc \
-            -framework Foundation \
-            -framework UIKit \
-            -framework Security \
+            -miphoneos-version-min=14.0 \
+            -isysroot "$SDK_PATH" \
+            -F "$SDK_PATH/System/Library/Frameworks" \
+            -I "$SDK_PATH/usr/include" \
+            -L "$SDK_PATH/usr/lib" \
+            -dynamiclib -fobjc-arc -Os \
+            -framework Foundation -framework UIKit -framework Security \
+            -fuse-ld=lld \
             -Wl,-install_name,@executable_path/OWNGATE.dylib \
             -Wl,-platform_version,ios,14.0,14.0 \
-            -fuse-ld=lld \
             -o OWNGATE.dylib \
-            owngate/OWNGATE.m
+            owngate/OWNGate.m
           file OWNGATE.dylib
           ls -lh OWNGATE.dylib
+          otool -L OWNGATE.dylib || true
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
