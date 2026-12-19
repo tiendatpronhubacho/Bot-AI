@@ -1,0 +1,26 @@
+name: build-owngate
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build OWNGATE.dylib
+        run: |
+          mkdir -p build
+          # cần source code OWNGATE.m/.mm hoặc .swift trong repo
+          xcrun --sdk iphoneos clang -arch arm64 \
+            -miphoneos-version-min=14.0 \
+            -dynamiclib -fobjc-arc \
+            -framework Foundation -framework UIKit -framework Security \
+            -o build/OWNGATE.dylib src/OWNGATE.m
+          # ký ad-hoc
+          codesign -s - --force build/OWNGATE.dylib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OWNGATE
+          path: build/OWNGATE.dylib
