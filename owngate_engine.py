@@ -27,6 +27,7 @@ Bot của bạn chỉ cần import 1 hàm:
 Không cần pip install gì. Python 3.9+.
 """
 
+import base64
 import hashlib
 import io
 import json
@@ -1492,10 +1493,19 @@ def build_gate_config(endpoint, app_id="", key_prefix="IPA", alg="ES256",
 
 
 def write_gate_config(app_path, cfg, name=GATE_CONFIG_NAME):
-    """Ghi config vào gốc .app (cạnh binary) — dylib đọc bằng NSBundle."""
-    if not isinstance(cfg, dict) or not cfg.get("endpoint"):
+    """Ghi config vào gốc .app (cạnh binary) — dylib đọc bằng NSBundle.
+
+    OWNGateConfig.json (OWNGATE profile) phải có `endpoint`; các profile khác
+    (vd. ZyrexLicense.json) chỉ cần là dict không rỗng.
+    """
+    if not isinstance(cfg, dict) or not cfg:
+        raise InjectError("gate config rỗng")
+    if name == GATE_CONFIG_NAME and not cfg.get("endpoint"):
         raise InjectError("gate config rỗng hoặc thiếu endpoint")
     path = os.path.join(app_path, name)
+    parent = os.path.dirname(path)
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent, exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(cfg, fh, ensure_ascii=False, indent=2)
         fh.write("\n")
@@ -1503,16 +1513,34 @@ def write_gate_config(app_path, cfg, name=GATE_CONFIG_NAME):
     return path
 
 
+def _install_relpath(install_path):
+    """@executable_path/Frameworks/ZyrexGate.dylib → Frameworks/ZyrexGate.dylib."""
+    rel = str(install_path or "").lstrip()
+    for pref in ("@executable_path/", "@loader_path/", "@rpath/"):
+        if rel.startswith(pref):
+            rel = rel[len(pref):]
+            break
+    return rel.lstrip("/") or "OWNGATE.dylib"
+
+
 def install_dylib(app_path, dylib_file, install_path=DEFAULT_DYLIB_PATH):
-    """Copy file .dylib thật vào bundle để dyld load được (thiếu = crash khi mở)."""
+    """Copy file .dylib thật vào bundle để dyld load được (thiếu = crash khi mở).
+
+    `install_path` có thể có thư mục con: @executable_path/Frameworks/ZyrexGate.dylib
+    → copy vào .app/Frameworks/ZyrexGate.dylib.
+    """
     if not dylib_file or not os.path.isfile(dylib_file):
         raise InjectError(f"không thấy file dylib: {dylib_file}")
-    name = os.path.basename(install_path) or "OWNGATE.dylib"
-    dest = os.path.join(app_path, name)
+    rel = _install_relpath(install_path)
+    name = os.path.basename(rel) or "OWNGATE.dylib"
+    dest = os.path.join(app_path, *rel.split("/"))
     with open(dylib_file, "rb") as fh:
         data = fh.read()
     if len(data) < 4 or int.from_bytes(data[:4], "little") not in (MH_MAGIC, MH_MAGIC_64):
         raise InjectError(f"{name} không phải Mach-O hợp lệ (dylib iOS arm64)")
+    parent = os.path.dirname(dest)
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent, exist_ok=True)
     with open(dest, "wb") as fh:
         fh.write(data)
     os.chmod(dest, 0o755)
@@ -1577,8 +1605,14 @@ class InjectReport:
 
 def inject_ipa(ipa_path, out_path, dylib_install_path=DEFAULT_DYLIB_PATH,
                do_sign=True, signer=None, entitlements=None, progress=None,
-               dylib_file=None, gate_config=None):
-    """Pipeline đầy đủ: IPA → inject → strip sig → ký → verify → pack."""
+               dylib_file=None, gate_config=None,
+               gate_config_name=GATE_CONFIG_NAME, gate_post=None):
+    """Pipeline đầy đủ: IPA → inject → strip sig → ký → verify → pack.
+
+    gate_config_name : tên file config ghi vào gốc .app (mặc định OWNGateConfig.json)
+    gate_post        : dict {tên_file: nội_dung} hoặc callable(app_path) trả về dict —
+                       ghi SAU khi ký (để băm được binary/config bản cuối).
+    """
     report = InjectReport(ok=False)
     ipa = None
     try:
@@ -1624,10 +1658,11 @@ def inject_ipa(ipa_path, out_path, dylib_install_path=DEFAULT_DYLIB_PATH,
                 "(dyld: library not loaded). Gửi kèm OWNGATE.dylib.")
 
         if gate_config:
-            cfg_path = write_gate_config(ipa.app_path, gate_config)
+            cfg_path = write_gate_config(ipa.app_path, gate_config, gate_config_name)
             report.gate_app_id = gate_config.get("app_id", "")
-            report.gate_endpoint = gate_config.get("endpoint", "")
-            report.gate_mode = gate_config.get("mode", "enforce")
+            report.gate_endpoint = (gate_config.get("validate_url")
+                                    or gate_config.get("endpoint", ""))
+            report.gate_mode = gate_config.get("mode", "")
             step(f"⚙️ Ghi {os.path.basename(cfg_path)} cho {report.gate_app_id}")
 
         if do_sign:
@@ -1653,6 +1688,25 @@ def inject_ipa(ipa_path, out_path, dylib_install_path=DEFAULT_DYLIB_PATH,
                                  else " (verify báo lỗi!)"))
         else:
             step("⚠️ Bỏ qua ký (--no-sign)")
+
+        if gate_post:
+            extra = gate_post(ipa.app_path) if callable(gate_post) else gate_post
+            for fname, content in (extra or {}).items():
+                safe = str(fname).replace("\\", "/")
+                if safe.startswith("/") or ".." in safe.split("/"):
+                    raise InjectError(f"đường dẫn file gate không hợp lệ: {fname}")
+                fp = os.path.join(ipa.app_path, *safe.split("/"))
+                fparent = os.path.dirname(fp)
+                if fparent and not os.path.isdir(fparent):
+                    os.makedirs(fparent, exist_ok=True)
+                if isinstance(content, (dict, list)):
+                    content = json.dumps(content, ensure_ascii=False, indent=2) + "\n"
+                if isinstance(content, str):
+                    content = content.encode("utf-8")
+                with open(fp, "wb") as fh:
+                    fh.write(content)
+                os.chmod(fp, 0o644)
+                step(f"📝 Ghi {safe} ({len(content)} byte)")
 
         step("🗜 Đóng gói IPA")
         ipa.pack(out_path)
@@ -1682,21 +1736,33 @@ def _load_pubkey(public_key):
     return (public_key or "").strip()
 
 
-def owngate_inject(ipa_path, out_path, dylib_path, endpoint, app_id,
+def owngate_inject(ipa_path, out_path, dylib_path, endpoint="", app_id="",
                    public_key="", key_prefix="IPA", alg="ES256",
                    mode="enforce", on_missing_config="allow",
                    do_sign=True, signer=None, entitlements=None,
                    install_path=DEFAULT_DYLIB_PATH, extra_config=None,
-                   progress=None):
+                   progress=None, profile="auto", private_key="",
+                   integrity_file="", new_pubkey=""):
     """
     Chạy trọn pipeline gate trong 1 lần gọi. Trả về dict:
 
       {
         "ok": bool, "error": str, "out_path": str,
         "size_before": int, "size_after": int,
-        "signer": str, "verify": dict,
+        "signer": str, "verify": dict, "profile": "owngate"|"zyrex",
         "steps": [str, ...]      # log thật, để bot in ra cho user
       }
+
+    profile="auto" (mặc định): dylib là ZyrexGate.dylib → tự chuyển sang hợp
+    đồng ZyrexGate (ZyrexLicense.json + ZyrexIntegrity.json + RSA PKCS#1 v1.5).
+    Dylib khác → hợp đồng OWNGATE cũ (OWNGateConfig.json + ES256/Ed25519).
+
+    Tham số riêng của ZyrexGate:
+      private_key    : PEM RSA (chuỗi hoặc '@duongdan/key.pem') — ký payload
+                       ZyrexIntegrity.json; thuật toán PKCS#1 v1.5 / SHA-256.
+      integrity_file : ZyrexIntegrity.json đã ký sẵn (thay cho private_key).
+      new_pubkey     : thay RSA public key nhúng trong dylib (cùng độ dài base64)
+                       để dùng server + private key của bạn.
 
     Không bao giờ ném exception ra ngoài — bot của bạn không bị chết vì 1 IPA hỏng.
     """
@@ -1711,36 +1777,105 @@ def owngate_inject(ipa_path, out_path, dylib_path, endpoint, app_id,
                 pass
 
     out = {"ok": False, "error": "", "out_path": "", "steps": steps,
-           "size_before": 0, "size_after": 0, "signer": "", "verify": {}}
+           "size_before": 0, "size_after": 0, "signer": "", "verify": {},
+           "profile": ""}
 
+    tmp_dylib = ""
     try:
         if not os.path.isfile(ipa_path):
             raise InjectError(f"không thấy IPA: {ipa_path}")
-        if not endpoint:
-            raise InjectError("thiếu endpoint của server gate")
+        if not os.path.isfile(dylib_path):
+            raise InjectError(f"không thấy file dylib: {dylib_path}")
 
-        cfg = build_gate_config(
-            endpoint=endpoint,
-            app_id=app_id or "",
-            key_prefix=key_prefix or "IPA",
-            alg=alg or "ES256",
-            mode=mode or "enforce",
-            public_key=_load_pubkey(public_key),
-            on_missing_config=on_missing_config or "allow",
-        )
-        if extra_config:
-            cfg.update(extra_config)
+        with open(dylib_path, "rb") as fh:
+            dylib_bytes = fh.read()
 
-        report = inject_ipa(
-            ipa_path, out_path,
-            dylib_install_path=install_path,
-            do_sign=do_sign,
-            signer=signer,
-            entitlements=entitlements,
-            progress=step,
-            dylib_file=dylib_path,
-            gate_config=cfg,
-        )
+        prof = profile if profile in ("owngate", "zyrex") else (
+            "zyrex" if is_zyrex_dylib(dylib_bytes) else "owngate")
+        step(f"🧬 Profile: {prof}")
+
+        if prof == "zyrex":
+            dylib_use = dylib_path
+            if new_pubkey:
+                dylib_bytes = zyrex_patch_pubkey(dylib_bytes, new_pubkey)
+                tmp_dylib = f"{out_path}.zyrex.dylib"
+                with open(tmp_dylib, "wb") as fh:
+                    fh.write(dylib_bytes)
+                dylib_use = tmp_dylib
+                step("🔑 Đã thay public key nhúng trong dylib")
+
+            contract = zyrex_contract(dylib_bytes)
+            if not contract["validate_url"] or not contract["public_key_der"]:
+                raise InjectError(
+                    "không đọc được validate_url/public_key_der trong ZyrexGate.dylib")
+            app_id = (app_id or "").strip()
+            if not app_id:
+                raise InjectError("thiếu app_id (bundle id) cho ZyrexLicense.json")
+
+            if not private_key and not integrity_file:
+                private_key = _zyrex_find_key(dylib_path)
+                if private_key:
+                    step("🔐 Dùng private key tìm thấy (env / cạnh dylib)")
+
+            cfg = zyrex_license_config(
+                app_id=app_id,
+                validate_url=contract["validate_url"],
+                public_key_der=contract["public_key_der"],
+                telegram_url=contract.get("telegram_url") or ZYREX_CONTACT_URL,
+            )
+            if extra_config:
+                cfg.update(extra_config)
+
+            def _post(app_path):
+                if integrity_file:
+                    with open(integrity_file, "rb") as fh:
+                        return {ZYREX_INTEGRITY_NAME: fh.read()}
+                if private_key:
+                    return {ZYREX_INTEGRITY_NAME: zyrex_integrity(app_path, app_id, private_key)}
+                return {}
+
+            report = inject_ipa(
+                ipa_path, out_path,
+                dylib_install_path=ZYREX_INSTALL_PATH,
+                do_sign=do_sign,
+                signer=signer,
+                entitlements=entitlements,
+                progress=step,
+                dylib_file=dylib_use,
+                gate_config=cfg,
+                gate_config_name=ZYREX_LICENSE_NAME,
+                gate_post=_post,
+            )
+            if report.ok and not integrity_file and not private_key:
+                report.warnings.append(
+                    "thiếu ZyrexIntegrity.json → ZyrexGate sẽ tự thoát: truyền "
+                    "private_key (PEM khớp public key trong dylib) hoặc integrity_file")
+        else:
+            if not endpoint:
+                raise InjectError("thiếu endpoint của server gate")
+            cfg = build_gate_config(
+                endpoint=endpoint,
+                app_id=app_id or "",
+                key_prefix=key_prefix or "IPA",
+                alg=alg or "ES256",
+                mode=mode or "enforce",
+                public_key=_load_pubkey(public_key),
+                on_missing_config=on_missing_config or "allow",
+            )
+            if extra_config:
+                cfg.update(extra_config)
+
+            report = inject_ipa(
+                ipa_path, out_path,
+                dylib_install_path=install_path,
+                do_sign=do_sign,
+                signer=signer,
+                entitlements=entitlements,
+                progress=step,
+                dylib_file=dylib_path,
+                gate_config=cfg,
+            )
+
         out.update({
             "ok": bool(report.ok),
             "error": report.error or "",
@@ -1749,9 +1884,366 @@ def owngate_inject(ipa_path, out_path, dylib_path, endpoint, app_id,
             "size_after": report.size_after,
             "signer": getattr(report, "signer", "") or "",
             "verify": getattr(report, "verify", None) or {},
+            "profile": prof,
+            "warnings": list(getattr(report, "warnings", []) or []),
         })
     except Exception as exc:  # bot không được chết vì 1 IPA hỏng
         out["ok"] = False
         out["error"] = f"{type(exc).__name__}: {exc}"
         step(f"❌ {out['error']}")
+    finally:
+        if tmp_dylib:
+            try:
+                os.remove(tmp_dylib)
+            except OSError:
+                pass
     return out
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PART 7 · ZyrexGate.dylib profile
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# ZyrexGate.dylib (arm64, ~126 KB) KHÔNG đọc OWNGateConfig.json. Hợp đồng của
+# nó (dịch ngược từ chính dylib — boo/0x4314, verify:nonce:availability: @0x6304,
+# integrityOK @0x5210, decodeSigned: @0x4dfc):
+#
+#   ZyrexLicense.json   (mainBundle, cạnh binary)
+#       app_id          : phải trùng appId của dylib (3..64 ký tự)
+#       validate_url    : PHẢI bằng đúng chuỗi nhúng trong dylib
+#       public_key_der  : PHẢI bằng đúng chuỗi base64 nhúng trong dylib
+#                         (RSA-2048, PKCS#1 RSAPublicKey DER)
+#       telegram_url    : "https://t.me/zyrexcrack" (dylib so isEqualToString)
+#
+#   ZyrexIntegrity.json {"payload": "<json string>", "signature": "<base64>"}
+#       payload JSON cần: type="bundle-integrity", version=2, app_id,
+#         bundle_id, main_sha256, sdk_sha256, config_sha256, contact_url
+#         • main_sha256   = codeDigest(binary chính): sha256 trên
+#                           (sectname16 + segname16 + size u64 + data) của mọi
+#                           section thuộc __TEXT / __DATA_CONST / __DATA
+#                           (bỏ __LINKEDIT → ký lại ad-hoc không đổi hash)
+#         • sdk_sha256    = sha256(Frameworks/ZyrexGate.dylib)
+#         • config_sha256 = sha256(ZyrexLicense.json)
+#       • release_id = sha256_hex(payload string) — dylib tự tính từ payload
+#         rồi nhét vào search; server phải echo lại trong response.
+#       • signature = RSA PKCS#1 v1.5 / SHA-256 trên bytes "payload" (base64),
+#         verify bằng SecKeyVerifySignature + public key nhúng.
+#
+#   Server (POST, Content-Type: application/json):
+#       /api/v1/validate  → {"app_id","release_id","protocol":2,"key","device_id","nonce"}
+#       /api/v2/challenge → {"app_id","release_id","nonce"}
+#       trả về {"payload": "<json string>", "signature": "<base64>"}
+#         validate payload   : expires_at, issued_at, app_id, release_id, nonce,
+#                              protocol=2, valid(bool), device_id
+#         challenge payload  : expires_at, issued_at, app_id, release_id, nonce,
+#                              protocol=2, type="availability"
+#       dylib bắt: issued_at >= 1, 1 <= expires_at - issued_at <= 15 (giây),
+#                  app_id / release_id / nonce phải trùng request
+#       lỗi: {"code":"KEY_NOT_FOUND|LICENSE_EXPIRED|LICENSE_REVOKED|DEVICE_LIMIT",
+#             "message":"..."}
+# ─────────────────────────────────────────────────────────────────────────────
+
+ZYREX_DYLIB_NAME = "ZyrexGate.dylib"
+ZYREX_INSTALL_PATH = "@executable_path/Frameworks/ZyrexGate.dylib"
+ZYREX_LICENSE_NAME = "ZyrexLicense.json"
+ZYREX_INTEGRITY_NAME = "ZyrexIntegrity.json"
+ZYREX_PROTOCOL = 2
+ZYREX_TOKEN_TTL = 10
+ZYREX_MAX_TTL = 15
+ZYREX_CONTACT_URL = "https://t.me/zyrexcrack"
+ZYREX_TELEGRAM_URL = "https://t.me/zyrexcrack"
+ZYREX_ERROR_CODES = ("KEY_NOT_FOUND", "LICENSE_EXPIRED", "LICENSE_REVOKED", "DEVICE_LIMIT")
+
+_ZYREX_PUBKEY_RE = re.compile(rb"MII[A-Za-z0-9+/]{150,}={0,2}")
+_ZYREX_VALIDATE_RE = re.compile(rb"https://[A-Za-z0-9._\-]+/api/v1/validate")
+_ZYREX_TG_RE = re.compile(rb"https://t\.me/[A-Za-z0-9_]+")
+
+
+def is_zyrex_dylib(data):
+    """File này có phải ZyrexGate.dylib không (nhận bytes hoặc đường dẫn)."""
+    if isinstance(data, (str, os.PathLike)):
+        try:
+            with open(data, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            return False
+    data = bytes(data or b"")
+    return b"ZyrexLicense" in data and b"ZyrexGate" in data
+
+
+def zyrex_contract(data):
+    """Đọc chuỗi nhúng trong ZyrexGate.dylib: validate_url, public key, telegram.
+
+    Sau khi vá public key thì gọi lại hàm này để lấy chuỗi mới (config phải
+    ghi đúng chuỗi đang có trong dylib).
+    """
+    if isinstance(data, (str, os.PathLike)):
+        with open(data, "rb") as fh:
+            data = fh.read()
+    data = bytes(data or b"")
+    pk = _ZYREX_PUBKEY_RE.search(data)
+    vu = _ZYREX_VALIDATE_RE.search(data)
+    tg = _ZYREX_TG_RE.search(data)
+    out = {
+        "public_key_der": pk.group(0).decode("ascii") if pk else "",
+        "validate_url": vu.group(0).decode("ascii") if vu else "",
+        "telegram_url": tg.group(0).decode("ascii") if tg else ZYREX_TELEGRAM_URL,
+    }
+    out["challenge_url"] = (out["validate_url"].replace("/api/v1/validate",
+                                                         "/api/v2/challenge")
+                            if out["validate_url"] else "")
+    return out
+
+
+def zyrex_code_digest(path):
+    """_codeDigest của ZyrexGate — main_sha256.
+
+    sha256 trên (sectname16 + segname16 + size u64 LE + data) của mọi section
+    thuộc __TEXT / __DATA_CONST / __DATA. Chỉ nhận Mach-O 64 arm64 thin, file
+    < 64 MB (dylib từ chối fat / quá lớn → trả "").
+    """
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return ""
+    if len(data) < 32 or len(data) >= 0x4000001:
+        return ""
+    if _u32(data, 0) != MH_MAGIC_64 or _u32(data, 4) != 0x0100000C:
+        return ""
+    ncmds = _u32(data, 16)
+    sizeofcmds = _u32(data, 20)
+    end = 32 + sizeofcmds
+    if ncmds > 0x400 or end > len(data):
+        return ""
+    want = {b"__TEXT", b"__DATA_CONST", b"__DATA"}
+    buf = bytearray()
+    off = 32
+    for _ in range(ncmds):
+        if off + 8 > end:
+            return ""
+        cmd, cmdsize = struct.unpack_from("<II", data, off)
+        if cmdsize < 8 or off + cmdsize > end:
+            return ""
+        if cmd == LC_SEGMENT_64 and cmdsize >= 0x48:
+            nsects = _u32(data, off + 0x40)
+            if 0x48 + nsects * 0x50 > cmdsize:
+                return ""
+            for i in range(nsects):
+                p = off + 0x48 + i * 0x50
+                seg_raw = data[p + 16:p + 32]
+                if seg_raw.split(b"\0", 1)[0] not in want:
+                    continue
+                size = struct.unpack_from("<Q", data, p + 0x28)[0]
+                foff = _u32(data, p + 0x30)
+                if not size or not foff or foff + size > len(data):
+                    continue
+                buf += data[p:p + 16] + seg_raw + struct.pack("<Q", size)
+                buf += data[foff:foff + size]
+        off += cmdsize
+    if not buf:
+        return ""
+    return hashlib.sha256(bytes(buf)).hexdigest()
+
+
+def zyrex_file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def zyrex_license_config(app_id, validate_url, public_key_der,
+                         telegram_url=ZYREX_TELEGRAM_URL):
+    """Nội dung ZyrexLicense.json (đúng khoá dylib đọc)."""
+    if not app_id:
+        raise InjectError("thiếu app_id cho ZyrexLicense.json")
+    if not validate_url:
+        raise InjectError("thiếu validate_url cho ZyrexLicense.json")
+    if not public_key_der:
+        raise InjectError("thiếu public_key_der cho ZyrexLicense.json")
+    return {
+        "app_id": app_id,
+        "validate_url": validate_url,
+        "public_key_der": public_key_der,
+        "telegram_url": telegram_url or ZYREX_TELEGRAM_URL,
+    }
+
+
+def _zyrex_load_private_key(private_key):
+    """PEM trực tiếp, hoặc '@/duong/dan/key.pem'."""
+    pem = private_key
+    if isinstance(pem, bytes):
+        pem = pem.decode("utf-8", "replace")
+    pem = (pem or "").strip()
+    if pem.startswith("@"):
+        with open(pem[1:], "r", encoding="utf-8") as fh:
+            pem = fh.read()
+    if "\\n" in pem and "-----BEGIN" in pem:
+        pem = pem.replace("\\n", "\n")
+    return pem.strip()
+
+
+def zyrex_sign(blob, private_key):
+    """RSA PKCS#1 v1.5 / SHA-256 → base64 (đúng thứ SecKeyVerifySignature đòi)."""
+    if isinstance(blob, (dict, list)):
+        blob = json.dumps(blob, ensure_ascii=False, separators=(",", ":"))
+    data = blob.encode("utf-8") if isinstance(blob, str) else bytes(blob)
+    pem = _zyrex_load_private_key(private_key)
+    if not pem:
+        raise InjectError("thiếu private key (PEM) để ký payload ZyrexGate")
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+    except ImportError as exc:  # pragma: no cover
+        raise InjectError("cần thư viện `cryptography` để ký RSA PKCS#1 v1.5") from exc
+    key = serialization.load_pem_private_key(pem.encode("utf-8"), password=None)
+    sig = key.sign(data, padding.PKCS1v15(), hashes.SHA256())
+    return base64.b64encode(sig).decode("ascii")
+
+
+def zyrex_integrity_payload(app_path, app_id, bundle_id=None, contact_url=None):
+    """Payload JSON cho ZyrexIntegrity.json (dict, chưa ký)."""
+    info = {}
+    info_p = os.path.join(app_path, "Info.plist")
+    if os.path.isfile(info_p):
+        try:
+            with open(info_p, "rb") as fh:
+                info = plistlib.loads(fh.read()) or {}
+        except Exception:
+            info = {}
+    bid = bundle_id or info.get("CFBundleIdentifier") or ""
+    exe = info.get("CFBundleExecutable") or ""
+    binp = os.path.join(app_path, exe) if exe else ""
+    if not binp or not os.path.isfile(binp):
+        for cand in sorted(os.listdir(app_path)):
+            full = os.path.join(app_path, cand)
+            if os.path.isfile(full) and is_macho(open(full, "rb").read(8)):
+                binp = full
+                break
+    if not binp or not os.path.isfile(binp):
+        raise InjectError("không thấy binary chính của .app để tính main_sha256")
+
+    sdk_p = os.path.join(app_path, "Frameworks", ZYREX_DYLIB_NAME)
+    cfg_p = os.path.join(app_path, ZYREX_LICENSE_NAME)
+    if not os.path.isfile(sdk_p):
+        raise InjectError(f"không thấy {ZYREX_DYLIB_NAME} trong Frameworks/ — cần nhúng dylib trước khi ký")
+    if not os.path.isfile(cfg_p):
+        raise InjectError(f"không thấy {ZYREX_LICENSE_NAME} trong .app")
+
+    return {
+        "type": "bundle-integrity",
+        "version": 2,
+        "app_id": app_id,
+        "bundle_id": bid,
+        "main_sha256": zyrex_code_digest(binp),
+        "sdk_sha256": zyrex_file_sha256(sdk_p),
+        "config_sha256": zyrex_file_sha256(cfg_p),
+        "contact_url": contact_url or ZYREX_CONTACT_URL,
+    }
+
+
+def zyrex_integrity(app_path, app_id, private_key, bundle_id=None, contact_url=None):
+    """Dựng ZyrexIntegrity.json = {"payload": <json string>, "signature": b64}.
+
+    Phải gọi SAU khi đã inject + ghi ZyrexLicense.json + ký lại app (vì
+    main_sha256 là hash của binary bản cuối).
+    """
+    payload = zyrex_integrity_payload(app_path, app_id, bundle_id=bundle_id,
+                                      contact_url=contact_url)
+    payload_s = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return {"payload": payload_s, "signature": zyrex_sign(payload_s, private_key)}
+
+
+def zyrex_release_id(integrity):
+    """release_id = sha256 hex của đúng chuỗi `payload` trong ZyrexIntegrity.json."""
+    if isinstance(integrity, dict):
+        integrity = integrity.get("payload", "")
+    if not isinstance(integrity, str):
+        raise InjectError("release_id cần chuỗi payload của ZyrexIntegrity.json")
+    return hashlib.sha256(integrity.encode("utf-8")).hexdigest()
+
+
+def zyrex_token_payload(app_id, release_id, nonce, kind="validate",
+                        ttl=ZYREX_TOKEN_TTL, issued_at=None,
+                        valid=True, device_id="", extra=None):
+    """Payload JSON server phải ký cho dylib (verify:nonce:availability:).
+
+    kind="validate"     → thêm valid + device_id  (trả lời /api/v1/validate)
+    kind="availability" → thêm type="availability" (trả lời /api/v2/challenge)
+    ttl bắt buộc 1..15 giây (dylib chặn expires_at-issued_at > 15).
+    """
+    now = int(time.time()) if issued_at is None else int(issued_at)
+    ttl = int(ttl)
+    if not 1 <= ttl <= ZYREX_MAX_TTL:
+        raise InjectError(f"ttl phải 1..{ZYREX_MAX_TTL} giây (dylib chặn quá hạn)")
+    out = {
+        "issued_at": now,
+        "expires_at": now + ttl,
+        "app_id": app_id,
+        "release_id": release_id,
+        "nonce": nonce,
+        "protocol": ZYREX_PROTOCOL,
+    }
+    if kind == "availability":
+        out["type"] = "availability"
+    else:
+        out["valid"] = bool(valid)
+        out["device_id"] = device_id or ""
+    if extra:
+        out.update(extra)
+    return out
+
+
+def zyrex_signed_reply(payload, private_key):
+    """payload (dict hoặc str) → {"payload": str, "signature": b64} gửi cho dylib."""
+    s = payload if isinstance(payload, str) else json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":"))
+    return {"payload": s, "signature": zyrex_sign(s, private_key)}
+
+
+def zyrex_error_reply(code, message=""):
+    """Response lỗi cho dylib (hiện chữ `message` lên màn hình gate)."""
+    return {"code": code, "message": message or ""}
+
+
+def zyrex_patch_pubkey(dylib, new_public_key_der):
+    """Thay RSA public key nhúng trong ZyrexGate.dylib bằng key của bạn.
+
+    ZyrexGate so chuỗi này KHẢM (isEqualToString) với `public_key_der` trong
+    ZyrexLicense.json → sau khi vá, dùng zyrex_contract() đọc lại chuỗi mới để
+    ghi config. Key mới phải CÙNG ĐỘ DÀI base64 (RSA-2048 PKCS#1 DER = 392 ký
+    tự). Trả về bytes dylib đã vá.
+    """
+    data = dylib
+    if isinstance(dylib, (str, os.PathLike)):
+        with open(dylib, "rb") as fh:
+            data = fh.read()
+    data = bytes(data or b"")
+    m = _ZYREX_PUBKEY_RE.search(data)
+    if not m:
+        raise InjectError("không thấy public key RSA nhúng trong dylib")
+    new = (new_public_key_der or "").strip().encode("ascii", "ignore")
+    if len(new) != len(m.group(0)):
+        raise InjectError(
+            f"public key mới phải dài đúng {len(m.group(0))} ký tự base64 "
+            f"(đang {len(new)})")
+    return data[:m.start()] + new + data[m.end():]
+
+
+def _zyrex_find_key(dylib_path):
+    """Tìm private key PEM cho ZyrexGate: env ZYREX_PRIVATE_KEY / OWNGATE_PRIVATE_KEY
+    hoặc file cạnh dylib (ZyrexGate.key / private.pem / private_key.pem)."""
+    env = (os.getenv("ZYREX_PRIVATE_KEY") or os.getenv("OWNGATE_PRIVATE_KEY") or "").strip()
+    if env:
+        return env if "-----BEGIN" in env or env.startswith("@") else "@" + env
+    try:
+        d = os.path.dirname(os.path.abspath(dylib_path))
+    except Exception:
+        return ""
+    for name in ("ZyrexGate.key", "private.pem", "private_key.pem", "zyrex_key.pem"):
+        p = os.path.join(d, name)
+        if os.path.isfile(p):
+            return "@" + p
+    return ""
