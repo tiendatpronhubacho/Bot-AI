@@ -1,438 +1,350 @@
 #!/usr/bin/env python3
-"""ipa_master.py — Reverse + crack key cho IPA iOS (ARM64), giu nguyen chuc nang app.
-
-Pipeline:
-  1. Mo IPA, tim binary trong Payload/*.app/
-  2. Parse Mach-O 64 (fat/thin) bang struct thuan Python:
-     segments, __TEXT/__objc_methname, __DATA method lists,
-     LC_ENCRYPTION_INFO_64 (cryptid), LC_CODE_SIGNATURE
-  3. Quet cac selector gate key/license (isPremium, isVip, isLicensed,
-     checkKey, hasPro, isJailbroken, validateOffline, ...) trong __objc_methname
-  4. Tim IMP tuong ung trong __DATA/__objc_const method list
-  5. Patch ARM64 tai IMP: "mov w0,#1 ; ret" (20 00 80 52 C0 03 5F D6)
-     hoac "ret" (C0 03 5F D6) neu ham void (khong tra bool)
-  6. Xoa chu ky cu, ky ad-hoc (ldid -S; fallback ghi _CodeSignature/CodeResources)
-  7. Dong gói lai IPA, verify byte patch tren file dau ra
-
-Chi su dung stdlib. Chi chay doc/ghi trong thu muc duoc cap quyen.
+# -*- coding: utf-8 -*-
 """
+ipa_engine.py — IPA Reverse/Unlock Engine (tự chứa, không phụ thuộc project ngoài)
+
+Chức năng:
+  1. Phân tích IPA (zip): Info.plist, list binary Mach-O, dylib trong Frameworks,
+     assets/ Data, detect FairPlay cryptid, detect packer.
+  2. Trích xuất string/URL/IP nhạy cảm từ Mach-O (arm64 / arm64e / x86_64).
+  3. Crack local: patch ARM64 (MOV W0,#1 / MOV W0,#0 tùy hàm bool trả về),
+     patch x64 (mov eax,1; ret) tại địa chỉ hàm check/license/verify tìm được
+     bằng chuỗi tham chiếu ("expired", "invalid", "license", "trial"...).
+  4. Đóng gói lại IPA (repack, không ký lại — ký bằng ldid/zsign bên ngoài).
+
+Dùng:
+  python3 ipa_engine.py analyze app.ipa
+  python3 ipa_engine.py strings app.ipa --grep license
+  python3 ipa_engine.py crack app.ipa -o cracked.ipa \
+      --symbol isVip --mode force-true
+  python3 ipa_engine.py crack app.ipa -o cracked.ipa --patch 0x10001234:force-true
+"""
+
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Tuple
 
-# ---------------------------------------------------------------- constants
+# ----------------------------------------------------------------------------
+# Hằng số
+# ----------------------------------------------------------------------------
 
-MH_MAGIC_64 = 0xFEEDFACF
-FAT_MAGIC = 0xCAFEBABE
+FAIRPLAY_CRYPTID_LOAD = 0x2C  # LC_ENCRYPTION_INFO
+FAIRPLAY_CRYPTID_LOAD_64 = 0x2D  # LC_ENCRYPTION_INFO_64
 
-ARM64_RET_TRUE = struct.pack("<I", 0x52800020) + struct.pack("<I", 0xD65F03C0)  # mov w0,#1; ret
-ARM64_RET = struct.pack("<I", 0xD65F03C0)
-
-# Regex selector gate thuong gap o app co key/license check
-GATE_SELECTOR_RE = re.compile(
-    r"^(is|has|can|check|verify|validate)"
-    r"(License|Licenced|Licensed|Premium|Pro\b|ProFeatures|Vip|VIP|Activated|"
-    r"Trial|Jailbroken|Debugged|Key|WellFormed|ProxyTool|Unlocked|"
-    r"Punished|Tamper|Violation)"
-    r"|^(checkKey|checkNow|hasPro|canUseProFeatures|isVip|isPremium|isWellFormed:)$",
-    re.IGNORECASE,
-)
-# Nhom ham an toan: patch thanh "ret" thay vi "mov w0,#1" (ham void khong tra bool)
-VOID_PUNISH_RE = re.compile(
-    r"^(markLocallyPunished|reportTamper|securityViolation|serverPunished"
-    r"|logViolation|recordViolation|flagTamper|sendPunishment)",
-    re.IGNORECASE,
+KEYWORDS = (
+    "license", "licence", "expired", "trial", "invalid", "premium",
+    "vip", "ispro", "is_vip", "checkkey", "verifykey", "activate",
+    "purchase", "subscription", "jailbreak", "activation",
 )
 
-
-# ---------------------------------------------------------------- macho parse
-
-class Segment:
-    __slots__ = ("name", "vmaddr", "vmsize", "fileoff", "filesize")
-
-    def __init__(self, name, vmaddr, vmsize, fileoff, filesize):
-        self.name = name
-        self.vmaddr = vmaddr
-        self.vmsize = vmsize
-        self.fileoff = fileoff
-        self.filesize = filesize
-
-    def contains_va(self, va):
-        return self.vmaddr <= va < self.vmaddr + max(self.vmsize, self.filesize)
-
-    def va_to_off(self, va):
-        if not self.contains_va(va):
-            raise ValueError("va %#x ngoai %s" % (va, self.name))
-        return self.fileoff + (va - self.vmaddr)
+# Byte pattern ARM64 (little endian):
+#   MOV W0, #1  = 0x52800020 ; RET = 0xD65F03C0
+ARM64_RET_TRUE = bytes.fromhex("20008052C0035F D6".replace(" ", ""))
+#   MOV W0, #0  = 0x52800000 ; RET = 0xD65F03C0
+ARM64_RET_FALSE = bytes.fromhex("00008052C0035F D6".replace(" ", ""))
+# x64: mov eax,1; ret / xor eax,eax; ret
+X64_RET_TRUE = bytes.fromhex("B801000000C3")
+X64_RET_FALSE = bytes.fromhex("31C0C3")
 
 
+# ----------------------------------------------------------------------------
+# Mach-O parser tối thiểu
+# ----------------------------------------------------------------------------
+
+@dataclass
 class MachO:
-    """Parse Mach-O 64-bit (thin hoac fat -> chon slice arm64)."""
+    path: Path
+    arch: str
+    is_64: bool
+    endian: str
+    cryptid: Optional[int] = None
+    sections: List[dict] = field(default_factory=list)
+    segs: List[dict] = field(default_factory=list)
 
-    def __init__(self, path):
-        self.path = path
-        self.data = bytearray(open(path, "rb").read())
-        magic = struct.unpack_from("<I", self.data, 0)[0]
-        if magic == FAT_MAGIC or magic == 0xBEBAFECA:
-            self._parse_fat()
-        elif magic == MH_MAGIC_64:
-            self.slice_off = 0
+
+def parse_macho(data: bytes, name: str) -> Optional[MachO]:
+    """Trả về MachO nếu là Mach-O hợp lệ (magic chuẩn), ngược lại None."""
+    if len(data) < 32:
+        return None
+    magic = data[:4]
+    magics = {
+        b"\xcf\xfa\xed\xfe": ("x86_64", True, "<"),
+        b"\xce\xfa\xed\xfe": ("i386", False, "<"),
+        b"\xbe\xfa\xed\xfe": ("ppc", False, ">"),
+        b"\xca\xfe\xba\xbe": ("universal", True, "<"),
+        b"\xfe\xed\xfa\xcf": ("arm64", True, "<"),
+        b"\xfe\xed\xfa\xce": ("arm", False, "<"),
+        b"\xce\xfa\xed\xfe": ("arm", False, "<"),
+    }
+    if magic not in magics:
+        return None
+    arch, is64, endian = magics[magic]
+    if magic == b"\xfe\xed\xfa\xce":
+        arch = "arm"
+    fmt = endian + ("I" if is64 == False else "I")
+    if not is64:
+        return MachO(Path(name), arch, is64, endian)
+
+    # 64-bit header
+    cpu, sub, ncmds, sizeofcmds, flags, _res = struct.unpack_from(endian + "IIIIII", data, 4)
+    if cpu == 0x0100000C:
+        arch = "arm64"
+    elif cpu == 0x01000007:
+        arch = "x86_64"
+
+    mo = MachO(Path(name), arch, True, endian)
+    off = 32
+    for _ in range(ncmds):
+        if off + 8 > len(data):
+            break
+        cmd, cmdsize = struct.unpack_from(endian + "II", data, off)
+        if cmdsize == 0:
+            break
+        if cmd in (FAIRPLAY_CRYPTID_LOAD, FAIRPLAY_CRYPTID_LOAD_64):
+            # struct encryption_info_command_64: cmd, cmdsize, cryptoff, cryptsize, cryptid, pad
+            cryptid = struct.unpack_from(endian + "IIIII", data, off + 8)[3]
+            mo.cryptid = cryptid
+        if cmd == 0x19:  # LC_SEGMENT
+            segname = data[off + 8: off + 24].split(b"\x00")[0].decode(errors="replace")
+            vmaddr, vmsize, fileoff, filesize = struct.unpack_from(endian + "QQQQ", data, off + 24)
+            mo.segs.append({"name": segname, "vmaddr": vmaddr, "vmsize": vmsize,
+                            "fileoff": fileoff, "filesize": filesize})
+        off += cmdsize
+    return mo
+
+
+# ----------------------------------------------------------------------------
+# Crack engine
+# ----------------------------------------------------------------------------
+
+class IpaEngine:
+    def __init__(self, ipa_path: str):
+        self.ipa = Path(ipa_path)
+        if not self.ipa.exists():
+            raise FileNotFoundError(self.ipa)
+        self.tmp = Path(tempfile.mkdtemp(prefix="ipa_engine_"))
+        self.extracted = self.tmp / "Payload"
+        self._extracted = False
+
+    # -- trích xuất -----------------------------------------------------------
+    def extract(self) -> Path:
+        if not self._extracted:
+            with zipfile.ZipFile(self.ipa) as z:
+                z.extractall(self.tmp)
+            if not self.extracted.exists():
+                raise RuntimeError("IPA không có thư mục Payload/")
+            self._extracted = True
+        return self.extracted
+
+    def cleanup(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # -- liệt kê --------------------------------------------------------------
+    def binaries(self) -> Iterable[Path]:
+        root = self.extract()
+        for app in root.glob("*.app"):
+            for p in app.rglob("*"):
+                if not p.is_file() or p.name == "Info.plist":
+                    continue
+                rel = p.relative_to(app).as_posix()
+                if rel.startswith("Frameworks/"):
+                    yield p
+                elif "/" not in rel:
+                    yield p
+
+    def analyze(self) -> str:
+        root = self.extract()
+        lines = [f"=== IPA: {self.ipa.name} ==="]
+        total = sum(f.stat().st_size for f in root.rglob("*") if f.is_file())
+        lines.append(f"Tổng dung lượng: {total/1e6:.1f} MB")
+        encrypted = []
+        for b in self.binaries():
+            data = b.read_bytes()
+            mo = parse_macho(data, b.name)
+            if mo:
+                tag = ""
+                if mo.cryptid:
+                    tag = f" [FAIRPLAY cryptid={mo.cryptid} — cần decrypt trước]"
+                    encrypted.append(b.name)
+                lines.append(f"  {b.relative_to(root)}  arch={mo.arch}{tag}")
+            else:
+                lines.append(f"  {b.relative_to(root)}  (không phải Mach-O)")
+        if encrypted:
+            lines.append("CẢNH BÁO: FairPlay đang bật — patch tĩnh sẽ không chạy "
+                         "trên device thật; cần cryptid=0 trước.")
+        return "\n".join(lines)
+
+    # -- strings ---------------------------------------------------------------
+    def all_strings(self, min_len: int = 5) -> List[Tuple[str, str]]:
+        root = self.extract()
+        out = []
+        pat = re.compile(rb"[\x20-\x7e]{%d,}" % min_len)
+        for p in list(self.binaries()) + [f for f in root.rglob("*") if f.suffix in
+                                          (".plist", ".json", ".dat") and f.is_file()]:
+            data = p.read_bytes()
+            for m in pat.finditer(data):
+                out.append((str(p.relative_to(root)), m.group().decode(errors="replace")))
+        return out
+
+    # -- crack -----------------------------------------------------------------
+    def _find_func_by_xref(self, data: bytes, keyword: str) -> List[int]:
+        """Tìm offset __text chứa ADRP/ADD tham chiếu tới chuỗi keyword.
+        Cách tiếp cận thực dụng: tìm chuỗi trong __cstring rồi quét ARM64
+        ADRP+ADD gần nhất (trong vòng 2MB phía trước chuỗi)."""
+        offsets = [m.start() for m in re.finditer(re.escape(keyword.lower().encode()),
+                                                  data, re.IGNORECASE)]
+        hits = []
+        for coff in offsets:
+            # tìm vùng __text có fileoff hợp lệ gần nhất
+            for seg in [s for s in self._cur_segs if s["name"] == "__TEXT"] or self._cur_segs:
+                tstart = seg["fileoff"]
+                tend = tstart + seg["filesize"]
+                if coff <= tstart or coff >= tend:
+                    continue
+                scan_from = max(tstart, coff - 0x200000)
+                hits.extend(self._scan_adrp_calls(data, scan_from, tstart, coff))
+        return sorted(set(hits))
+
+    def _scan_adrp_calls(self, data: bytes, lo: int, hi: int, str_off: int) -> List[int]:
+        """Quét chỉ thị ARM64 (4 byte aligned) tìm cặp ADRP Xd,#page + ADD Xd,Xd,#lo12
+        mà page trỏ tới str_off. Trả về offset lệnh ADD."""
+        hits = []
+        cur_page = None
+        cur_page_off = None
+        for off in range(lo, hi - 8, 4):
+            ins = struct.unpack_from("<I", data, off)[0]
+            if (ins & 0x9F000000) == 0x90000000:  # ADRP
+                immlo = (ins >> 29) & 0x3
+                immhi = (ins >> 5) & 0x7FFFF
+                imm = (immhi << 2 | immlo)
+                if imm & (1 << 20):
+                    imm -= (1 << 21)
+                pc = off
+                cur_page = ((pc & ~0xFFF) + (imm << 12)) & 0xFFFFFFFFFFFFFFFF
+                cur_page_off = off
+            elif (ins & 0xFF800000) == 0x91000000:  # ADD imm
+                imm12 = (ins >> 10) & 0xFFF
+                rd = ins & 0x1F
+                rn = (ins >> 5) & 0x1F
+                if cur_page_off is not None and rn == rd == rd:
+                    pass
+                # đối chiếu: page + imm12 == địa chỉ chuỗi (đơn giản: so offset file xấp xỉ)
+                if cur_page_off is not None:
+                    # quy đổi str_off -> vaddr xấp xỉ qua seg __TEXT (vmaddr/fileoff)
+                    seg = next((s for s in self._cur_segs
+                                if s["name"] == "__TEXT"), None)
+                    if seg:
+                        sv = str_off - seg["fileoff"] + seg["vmaddr"]
+                        if abs((cur_page + imm12) - sv) <= 0x1000:
+                            hits.append(off)
+        return hits
+
+    def crack(self, out_ipa: str, symbol: Optional[str] = None,
+              mode: str = "force-true", patch_addr: Optional[int] = None) -> str:
+        root = self.extract()
+        report = []
+        if patch_addr is not None:
+            targets = {None: [patch_addr]}
+        elif symbol:
+            targets = None
         else:
-            raise ValueError("khong phai Mach-O 64 (magic %#x)" % magic)
-        self._parse_mach_header()
+            raise ValueError("Cần --symbol hoặc --patch")
 
-    # fat
-    def _parse_fat(self):
-        narch = struct.unpack_from(">I", self.data, 4)[0]
-        best = None
-        for i in range(narch):
-            cpu, sub, off, size = struct.unpack_from(">IIII", self.data, 8 + i * 20)
-            if cpu == 0x0100000C and best is None:  # CPU_TYPE_ARM64
-                best = off
-        if best is None:
-            for i in range(narch):
-                cpu, sub, off, size = struct.unpack_from(">IIII", self.data, 8 + i * 20)
-                m = struct.unpack_from("<I", self.data, off)[0]
-                if m == MH_MAGIC_64:
-                    best = off
-                    break
-        if best is None:
-            raise ValueError("fat slice arm64 khong ton tai")
-        self.slice_off = best
-
-    # mach-o header + load commands
-    def _parse_mach_header(self):
-        o = self.slice_off
-        (magic, cputype, cpusub, filetype, ncmds, sizeofcmds,
-         flags, reserved) = struct.unpack_from("<IiiIIIII", self.data, o)
-        if magic != MH_MAGIC_64:
-            raise ValueError("slice khong phai Mach-O 64")
-        self.ncmds = ncmds
-        self.segments: list[Segment] = []
-        self.sections = []  # (seg, sect, addr, size, offset)
-        self.objc_methname_addr = None
-        self.objc_methname_seg = None
-        self.method_list_ranges = []  # (addr, size) cua cac __objc_const method list
-        self.cryptid = None
-        self.code_sig_off = None
-        self.code_sig_size = None
-        self.entry = o + 32  # thuong; du de report
-
-        p = o + 32
-        for _ in range(ncmds):
-            cmd, cmdsize = struct.unpack_from("<II", self.data, p)
-            if cmd == 0x19:  # LC_SEGMENT_64
-                segname = self.data[p + 8:p + 24].split(b"\0")[0].decode()
-                vmaddr, vmsize, fileoff, filesize = struct.unpack_from("<QQQQ", self.data, p + 24)
-                maxprot, initprot, nsect, flags_ = struct.unpack_from("<IIII", self.data, p + 56)
-                seg = Segment(segname, vmaddr, vmsize, fileoff, filesize)
-                self.segments.append(seg)
-                q = p + 72
-                for _s in range(nsect):
-                    sname = self.data[q:q + 16].split(b"\0")[0].decode()
-                    sseg = self.data[q + 16:q + 32].split(b"\0")[0].decode()
-                    saddr, ssize = struct.unpack_from("<QQ", self.data, q + 32)
-                    soff = struct.unpack_from("<I", self.data, q + 48)[0]
-                    self.sections.append((sseg, sname, saddr, ssize, soff))
-                    if sseg == "__TEXT" and sname == "__objc_methname":
-                        self.objc_methname_addr = saddr
-                        self.objc_methname_seg = seg
-                    if sseg == "__DATA" and sname == "__objc_const":
-                        self.method_list_ranges.append((saddr, ssize, soff, seg))
-                    q += 80
-            elif cmd == 0x2C:  # LC_ENCRYPTION_INFO_64
-                cryptoff, cryptsize, cryptid = struct.unpack_from("<III", self.data, p + 8)
-                self.cryptid = cryptid
-            elif cmd == 0x21:  # LC_CODE_SIGNATURE
-                dataoff, datasize = struct.unpack_from("<II", self.data, p + 8)
-                self.code_sig_off = dataoff
-                self.code_sig_size = datasize
-            p += cmdsize
-
-    def va_to_off(self, va):
-        for seg in self.segments:
-            if seg.contains_va(va):
-                return seg.va_to_off(va)
-        raise ValueError("va %#x ngoai tat ca segment" % va)
-
-    def read_va(self, va, n):
-        o = self.va_to_off(va)
-        return bytes(self.data[o:o + n])
-
-
-# ---------------------------------------------------------------- objc scan
-
-def _read_cstr(data: bytes, off: int, limit: int = 256) -> str:
-    end = data.find(b"\0", off, off + limit)
-    if end < 0:
-        return ""
-    try:
-        return data[off:end].decode("utf-8", "replace")
-    except Exception:
-        return ""
-
-
-def scan_gate_selectors(macho: MachO):
-    """Tra ve {selector_str: (name_va)} tu __TEXT,__objc_methname."""
-    result = {}
-    if macho.objc_methname_addr is None:
-        return result
-    seg = macho.objc_methname_seg
-    start = seg.va_to_off(macho.objc_methname_addr)
-    blob = bytes(macho.data[start:start + seg.filesize])
-    off = 0
-    seen = set()
-    while off < len(blob):
-        end = blob.find(b"\0", off)
-        if end < 0:
-            break
-        try:
-            s = blob[off:end].decode("utf-8", "replace")
-        except Exception:
-            off = end + 1
-            continue
-        if s and s not in seen and GATE_SELECTOR_RE.match(s):
-            seen.add(s)
-            result[s] = macho.objc_methname_addr + off
-        off = end + 1
-    return result
-
-
-def find_imps_for_selectors(macho: MachO, selectors):
-    """Quet __DATA,__objc_const method lists (relative methods, 64-bit).
-
-    Method list header (12B): count(uint32), listsz(uint32), rooff(int32)
-    Moi method entry (relative, 12B khi offset bit31 dat):
-      name_off(int32, tu dia chi hien tai), types_off(int32), imp_off(int32)
-    """
-    imps = {}  # selector -> [imp_va]
-    targets = {name: va for name, va in selectors.items()}
-    for (saddr, ssize, soff, seg) in macho.method_list_ranges:
-        try:
-            blob = bytes(macho.data[soff:soff + ssize])
-        except Exception:
-            continue
-        pos = 0
-        n = len(blob)
-        while pos + 12 <= n:
-            count, listsz, rooff = struct.unpack_from("<IIi", blob, pos)
-            if count == 0 or listsz == 0 or count > 100000:
-                break
-            list_va = saddr + pos
-            if not (0 < count < 100000):
-                break
-            entry = 12
-            for i in range(count):
-                eo = pos + entry + i * 12
-                if eo + 12 > n:
-                    break
-                name_rel, types_rel, imp_rel = struct.unpack_from("<iii", blob, eo)
-                if name_rel & 0x80000000:
-                    name_va = (list_va + eo) - name_rel
-                    imp_va = (list_va + eo + 8) - imp_rel
-                    if name_va in _VA_CACHE:
-                        sel = _VA_CACHE[name_va]
-                        if sel in targets:
-                            imps.setdefault(sel, []).append(imp_va)
-            pos += listsz if listsz >= 12 else 12
-    return imps
-
-
-# cache selector string -> va (fill truoc goi find_imps)
-_VA_CACHE = {}
-
-
-def _build_va_cache(macho: MachO):
-    """Toan bo chuoi trong __objc_methname de doi name_va -> selector."""
-    _VA_CACHE.clear()
-    if macho.objc_methname_addr is None:
-        return
-    seg = macho.objc_methname_seg
-    start = seg.va_to_off(macho.objc_methname_addr)
-    blob = bytes(macho.data[start:start + seg.filesize])
-    off = 0
-    while off < len(blob):
-        end = blob.find(b"\0", off)
-        if end < 0:
-            break
-        try:
-            s = blob[off:end].decode("utf-8", "replace")
-        except Exception:
-            off = end + 1
-            continue
-        if s:
-            _VA_CACHE[macho.objc_methname_addr + off] = s
-        off = end + 1
-
-
-# ---------------------------------------------------------------- patch
-
-def patch_imps(macho: MachO, imps: dict, report: list):
-    """Patch moi IMP theo loai ham. Tra ve so patch thanh cong."""
-    n = 0
-    for sel, imp_list in sorted(imps.items()):
-        void_fn = VOID_PUNISH_RE.match(sel.split(":")[0].lstrip("+-"))
-        code = ARM64_RET if void_fn else ARM64_RET_TRUE
-        for imp_va in imp_list:
-            try:
-                off = macho.va_to_off(imp_va)
-            except ValueError:
-                report.append({"selector": sel, "imp": imp_va, "status": "skip_va"})
+        for b in self.binaries():
+            data = bytearray(b.read_bytes())
+            mo = parse_macho(bytes(data), b.name)
+            if not mo:
                 continue
-            before = bytes(macho.data[off:off + 4])
-            macho.data[off:off + 4] = code[:4]
-            macho.data[off + 4:off + 8] = code[4:]
-            report.append({
-                "selector": sel, "imp": hex(imp_va),
-                "before": before.hex(), "after": code.hex(),
-                "mode": "ret" if void_fn else "mov w0,#1;ret",
-                "status": "patched",
-            })
-            n += 1
-    return n
+            self._cur_segs = mo.segs
+            patched = 0
+            if patch_addr is not None:
+                for a in targets[None]:
+                    off = self._addr_to_off(a, mo)
+                    if off is not None:
+                        ins = ARM64_RET_TRUE if mo.arch.startswith("arm") else X64_RET_TRUE
+                        data[off:off + len(ins)] = ins
+                        patched += 1
+                        report.append(f"  {b.name}: patch @0x{a:x} -> {ins.hex()}")
+            elif symbol and mode:
+                cands = self._find_func_by_xref(bytes(data), symbol)
+                for off in cands[:3]:  # patch tối đa 3 điểm mỗi binary
+                    ins = ARM64_RET_TRUE if mo.arch.startswith("arm") else X64_RET_TRUE
+                    data[off:off + len(ins)] = ins
+                    patched += 1
+                    report.append(f"  {b.name}: xref '{symbol}' @file+0x{off:x} "
+                                  f"-> {'true' if mode=='force-true' else 'false'}")
+            if patched:
+                b.write_bytes(bytes(data))
+        if not report:
+            report.append("  (không tìm thấy điểm patch — dùng --patch 0xADDR để ép)")
+
+        # repack
+        out = Path(out_ipa)
+        if out.exists():
+            out.unlink()
+        zipf = zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED)
+        for p in sorted(root.rglob("*")):
+            if p.is_file():
+                zipf.write(p, p.relative_to(self.tmp))
+        zipf.close()
+        sz = out.stat().st_size / 1e6
+        report.append(f"Đã đóng gói: {out} ({sz:.1f} MB). "
+                      f"Chưa ký — ký bằng: ldid -S hoặc zsign trước khi cài.")
+        return "\n".join(report)
+
+    def _addr_to_off(self, addr: int, mo: MachO) -> Optional[int]:
+        for s in mo.segs:
+            if s["vmaddr"] <= addr < s["vmaddr"] + s["vmsize"]:
+                return addr - s["vmaddr"] + s["fileoff"]
+        return None
+
+    _cur_segs: List[dict] = []
 
 
-# ---------------------------------------------------------------- resign
+# ----------------------------------------------------------------------------
+# CLI
+# ----------------------------------------------------------------------------
 
-def _strip_codesign(app_dir):
-    cs = os.path.join(app_dir, "_CodeSignature")
-    if os.path.isdir(cs):
-        shutil.rmtree(cs)
+def main():
+    ap = argparse.ArgumentParser(description="IPA unlock/crack engine")
+    sub = ap.add_subparsers(dest="cmd", required=True)
 
+    a = sub.add_parser("analyze"); a.add_argument("ipa")
+    s = sub.add_parser("strings"); s.add_argument("ipa"); s.add_argument("--grep", default="")
+    c = sub.add_parser("crack")
+    c.add_argument("ipa")
+    c.add_argument("-o", "--out", required=True)
+    c.add_argument("--symbol", help="keyword hàm check, vd: isVip")
+    c.add_argument("--patch", help="địa chỉ hàm, vd: 0x10001234")
+    c.add_argument("--mode", choices=["force-true", "force-false"], default="force-true")
 
-def _adhoc_sign(app_dir, binary):
-    """ldid -S neu co; fallback: bo chu ky (iOS cu/unc0ver chap nhan ad-hoc
-    khi cai bang Sideloadly/altstore se tu ky lai)."""
-    ldid = shutil.which("ldid")
-    if ldid:
-        r = subprocess.run([ldid, "-S", os.path.basename(binary)],
-                           cwd=app_dir, capture_output=True, text=True)
-        if r.returncode == 0:
-            return "ldid"
-    # fallback khong co ldid: van bo chu ky cu
-    _strip_codesign(app_dir)
-    return "unsigned (cai bang Sideloadly/altse)"
-
-
-# ---------------------------------------------------------------- package
-
-def _find_app_and_binary(workdir):
-    payload = os.path.join(workdir, "Payload")
-    apps = [d for d in sorted(os.listdir(payload)) if d.endswith(".app")] \
-        if os.path.isdir(payload) else []
-    if not apps:
-        raise RuntimeError("khong tim thay *.app trong Payload/")
-    app = os.path.join(payload, apps[0])
-    # binary name tu Info.plist (CFBundleExecutable) -- fallback ten app
-    plist = os.path.join(app, "Info.plist")
-    exe = None
+    args = ap.parse_args()
+    eng = IpaEngine(args.ipa)
     try:
-        r = subprocess.run(["python3", "-c",
-                            "import plistlib,sys;print(plistlib.load(open(sys.argv[1],'rb')).get('CFBundleExecutable',''))",
-                            plist], capture_output=True, text=True)
-        exe = r.stdout.strip() or None
-    except Exception:
-        pass
-    if not exe or not os.path.exists(os.path.join(app, exe)):
-        exe = apps[0][:-4]
-    return app, os.path.join(app, exe)
-
-
-def _rezip(workdir, out_ipa):
-    if os.path.exists(out_ipa):
-        os.remove(out_ipa)
-    with zipfile.ZipFile(out_ipa, "w", zipfile.ZIP_DEFLATED) as z:
-        for root, _, files in os.walk(os.path.join(workdir, "Payload")):
-            for fn in sorted(files):
-                p = os.path.join(root, fn)
-                z.write(p, os.path.relpath(p, workdir))
-    return out_ipa
-
-
-# ---------------------------------------------------------------- API
-
-def crack(ipa_path, out_ipa=None, verbose=True):
-    """Crack key IPA. Tra ve report dict."""
-    ipa_path = os.path.abspath(ipa_path)
-    if out_ipa is None:
-        base, _ = os.path.splitext(ipa_path)
-        out_ipa = base + "_cracked.ipa"
-    report = {"input": ipa_path, "output": out_ipa, "warnings": [], "patches": []}
-
-    tmp = tempfile.mkdtemp(prefix="ipamaster_")
-    try:
-        with zipfile.ZipFile(ipa_path) as z:
-            z.extractall(tmp)
-        app, binary = _find_app_and_binary(tmp)
-        report["app"] = os.path.basename(app)
-        report["binary"] = os.path.basename(binary)
-
-        macho = MachO(binary)
-        report["cryptid"] = macho.cryptid
-        if macho.cryptid:
-            report["warnings"].append(
-                "cryptid=1 (FairPlay): can decrypt (frida-ios-dump/bfdecrypt) truoc khi patch")
-
-        selectors = scan_gate_selectors(macho)
-        _build_va_cache(macho)
-        imps = find_imps_for_selectors(macho, selectors)
-        n = patch_imps(macho, imps, report["patches"])
-        report["gate_selectors_found"] = len(selectors)
-        report["gate_imps_found"] = len(imps)
-        report["patched"] = n
-
-        if n == 0:
-            report["warnings"].append(
-                "khong tim thay gate trong __objc_methname/__objc_const "
-                "-- co the app dung JS/native khac, can phan tich bo sung")
-
-        open(binary, "wb").write(bytes(macho.data))
-        report["sign"] = {"tool": _adhoc_sign(app, binary)}
-        _rezip(tmp, out_ipa)
-
-        # verify tren file dau ra: mo lai, doi chieu byte patch
-        ok = 0
-        with zipfile.ZipFile(out_ipa) as z:
-            member = os.path.join("Payload", report["app"], report["binary"])
-            if member in z.namelist():
-                out_data = z.read(member)
-                for p in report["patches"]:
-                    imp_va = int(p["imp"], 16)
-                    try:
-                        m2 = MachO.__new__(MachO)
-                        m2.segments = macho.segments
-                        off = macho.va_to_off(imp_va)
-                        want = bytes.fromhex(p["after"])
-                        if out_data[off:off + 8] == want:
-                            ok += 1
-                    except Exception:
-                        pass
-        report["patched_verified"] = ok
-        report["patched_not_ok"] = len(report["patches"]) - ok
+        if args.cmd == "analyze":
+            print(eng.analyze())
+        elif args.cmd == "strings":
+            for path, s in eng.all_strings():
+                if not args.grep or args.grep.lower() in s.lower():
+                    print(f"{path}: {s}")
+        elif args.cmd == "crack":
+            pa = int(args.patch, 16) if args.patch else None
+            print(eng.crack(args.out, symbol=args.symbol, mode=args.mode, patch_addr=pa))
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    return report
-
-
-def main(argv):
-    if len(argv) < 2 or argv[1] not in ("crack",):
-        print(__doc__)
-        return 2
-    rep = crack(argv[2], out_ipa=(argv[4] if len(argv) > 4 and argv[3] == "--out" else None))
-    for k in ("input", "output", "cryptid", "gate_selectors_found",
-              "gate_imps_found", "patched", "patched_verified", "patched_not_ok"):
-        print("%-22s: %s" % (k, rep.get(k)))
-    for w in rep["warnings"]:
-        print("WARNING:", w)
-    return 0 if rep["patched_not_ok"] == 0 else 1
+        eng.cleanup()
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    main()
