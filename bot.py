@@ -7600,7 +7600,7 @@ class ToolBox41:
                      f"{'OK' if ok_js else 'LỖI: ' + err_js[:120]}")
         return "\n".join(lines)
 
-    def t_ipa_master_crack(self, a: Dict[str, Any]) -> str:
+    async def t_ipa_master_crack(self, a: Dict[str, Any]) -> str:
         """MASTER IPA pipeline: FairPlay check → objc scan → vá ARM64 gate → ký ad-hoc → verify."""
         if _ipa_master is None:
             return "❌ thiếu module ipa_master.py"
@@ -7612,10 +7612,18 @@ class ToolBox41:
         max_patches = int(a.get("max_patches") or 600)
         work = user_dir(self.user_id) / "ipa_master" / f"{slugify(ipa.stem)}_{int(time.time())}"
         try:
-            report = _ipa_master.crack(ipa, work, mode=mode,
-                                       extra_selectors=extra, max_patches=max_patches)
+            report = await asyncio.to_thread(
+                _ipa_master.crack, ipa, work, mode, extra, max_patches)
         except Exception as e:  # noqa: BLE001
             return f"❌ Lỗi pipeline: {e}"
+        out_ipa = report.get("out_ipa")
+        if out_ipa and report.get("ok"):
+            try:
+                await send_doc(self.chat_id, Path(out_ipa),
+                               f"💊 IPA đã vá ({report.get('patched')} hàm, "
+                               f"verify {report.get('verified')}/{report.get('patched')})")
+            except Exception as e:  # noqa: BLE001
+                log.warning("ipa_master send_doc lỗi: %s", e)
         return _ipa_master.format_report(report)
 
     def t_u1_scan(self, a: Dict[str, Any]) -> str:
