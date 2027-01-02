@@ -1,0 +1,19 @@
+{
+  "name": "grilling",
+  "upstream_repository": "https://github.com/mattpocock/skills",
+  "upstream_commit": "49dd158d1076134a641b33efb035946536778336",
+  "upstream_path": "skills/productivity/grilling/SKILL.md",
+  "upstream_url": "https://github.com/mattpocock/skills/blob/49dd158d1076134a641b33efb035946536778336/skills/productivity/grilling/SKILL.md",
+  "upstream_raw_url": "https://raw.githubusercontent.com/mattpocock/skills/49dd158d1076134a641b33efb035946536778336/skills/productivity/grilling/SKILL.md",
+  "license": "MIT",
+  "license_url": "https://github.com/mattpocock/skills/blob/49dd158d1076134a641b33efb035946536778336/LICENSE",
+  "upstream_sha256": "befdff1e27a1dfe2a294d5871169ac1afe16d983911daa4f32627514a48c1e15",
+  "adapted_sha256": "9f100dbcf60fa62fbbffec83179b7319d0ddc1dcfad30aae1fd006898e93d34c",
+  "license_sha256": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+  "adaptation_target": "DSH / DeepSeekNB Telegram bot",
+  "adaptation_changes": [
+    "Extended the description with Chinese interactive task and plan clarification triggers; upstream Markdown body is unchanged."
+  ],
+  "skill_dependencies": [],
+  "external_runtime_dependencies": []
+}
